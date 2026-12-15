@@ -276,6 +276,8 @@ class _BrokerConnection:
         # below for the same hazard. This is the openhop equivalent of the
         # firmware's packets-only MeshRank exclusion.
         self.neighbors_enabled = bool(broker.get("neighbors", False))
+        # Polling extensions are explicitly opted in per connection.
+        self.polling_enabled = broker.get("polling") is True
         # Payload bytes paho accepted since the service started; topic, protocol overhead,
         # keepalives and resends are not counted. Callers of publish() hold the pusher's _lock.
         self._sent_lock = threading.Lock()
@@ -1243,6 +1245,30 @@ class MeshCoreToMqttPusher:
             logger.warning("Neighbors table was not published to any broker")
 
         return results
+
+    def publish_polling(self, broker_name: str, subtopic: str, payload: dict):
+        """Queue a polling message on exactly one opted-in existing connection.
+
+        Return Paho's publish result (not a PUBACK), or None on rejection.
+        The polling service must wait for its key binding before readings.
+        """
+        if subtopic not in ("polling", "telemetry", "pollkey"):
+            raise ValueError("unsupported polling topic")
+        message = json.dumps(payload, allow_nan=False)
+        with self._lock:
+            matches = [
+                conn for conn in self.connections
+                if conn.broker["name"] == broker_name
+                and conn.enabled and conn.polling_enabled and conn.is_connected()
+            ]
+            if len(matches) != 1:
+                return None
+            result = matches[0].publish(
+                subtopic, message, retain=subtopic == "pollkey", qos=1
+            )
+            if getattr(result, "rc", None) != mqtt.MQTT_ERR_SUCCESS:
+                return None
+            return result
 
     def publish_mqtt(self, payload: dict, subtopic: str, retain: bool = False, qos: int = 0):
         """Publish message to brokers using the legacy custom-MQTT format only.

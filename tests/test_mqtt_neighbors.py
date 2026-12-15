@@ -2167,3 +2167,31 @@ def test_served_scopes_survive_a_raising_formatter(monkeypatch):
 
     assert out["success"] is True
     assert out["served"]["scopes"] == ""
+
+
+def test_polling_uses_only_selected_opted_in_connection():
+    import paho.mqtt.client as mqtt
+
+    beacon = dict(_broker("Beacon"), polling=True)
+    other = dict(_broker("Other"), polling=True)
+    pusher = _pusher_with_brokers([beacon, other, _broker("plain")])
+    selected, unselected, plain = pusher.connections
+    for conn in pusher.connections:
+        conn._running = True
+        conn.client = MagicMock()
+        conn.client.publish.return_value = SimpleNamespace(rc=mqtt.MQTT_ERR_SUCCESS)
+
+    for topic in ("pollkey", "telemetry", "polling"):
+        assert pusher.publish_polling("Beacon", topic, {"origin_id": "AB" * 32})
+        args, kwargs = selected.client.publish.call_args
+        assert args[0].endswith("/" + topic)
+        assert kwargs == {"retain": topic == "pollkey", "qos": 1}
+
+    assert pusher.publish_polling("plain", "telemetry", {}) is None
+    assert pusher.publish_polling("missing", "telemetry", {}) is None
+    unselected.client.publish.assert_not_called()
+    plain.client.publish.assert_not_called()
+    selected._running = False
+    assert pusher.publish_polling("Beacon", "telemetry", {}) is None
+    with pytest.raises(ValueError):
+        pusher.publish_polling("Beacon", "serial/commands", {})
