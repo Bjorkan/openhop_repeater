@@ -31,8 +31,7 @@ implement the admin-removal drill, standby and password envelopes; wire the
 scheduler, control-plane refresh, binding order and outbox into a daemon
 service; add config validation, lifecycle, UI and interoperability tests.
 
-The Repeater branch's existing package dependency still points to upstream
-Core dev. For development, install the Core fork feature/native-polling into
-the test environment explicitly before importing the exchange module. Do
-not enable automatic transmissions until the safety and compatibility tests
-have passed. No private device polling key is sent to any analyzer.
+This feature branch pins the Core fork to the matching implementation commit
+in pyproject.toml. Revisit that pin before any eventual upstream integration.
+Do not enable automatic transmissions until the safety and compatibility
+tests have passed. No private device polling key is sent to any analyzer.
