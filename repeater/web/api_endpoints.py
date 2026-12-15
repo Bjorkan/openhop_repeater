@@ -2910,6 +2910,7 @@ class APIEndpoints:
                             },
                             "format": conn.format,
                             "neighbors": getattr(conn, "neighbors_enabled", False),
+                            "polling": getattr(conn, "polling_enabled", False),
                             "sent": dict(conn.sent),
                         }
                     )
@@ -2924,11 +2925,20 @@ class APIEndpoints:
                 except Exception as exc:
                     logger.debug(f"mqtt_status could not read neighbors publisher: {exc}")
 
+            polling_status = None
+            poller = getattr(self.daemon_instance, "polling_service", None)
+            if poller is not None:
+                try:
+                    polling_status = poller.status()
+                except Exception as exc:
+                    logger.debug("mqtt_status could not read polling service: %s", type(exc).__name__)
+
             return self._success(
                 {
                     "handler_active": handler is not None,
                     "brokers": connected_brokers,
                     "neighbors": neighbors_status,
+                    "polling": polling_status,
                 }
             )
         except Exception as e:

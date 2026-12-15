@@ -26,7 +26,8 @@ For coordinated polling, specify the name of an existing enabled MC2MQTT
 broker with `polling: true`, an HTTPS analyzer URL, and `community: true`.
 Opt into `offer_unused_slots` separately. Requested seats are in RAM only.
 With both broker and URL unset, polling is standalone. The status/last result
-is available from the daemon service, not yet exposed in the web UI.
+is available from the daemon service and the existing GET /api/mqtt_status
+response (polling field). The web UI is not yet updated.
 
 The service uses the existing packet injector, router and airtime manager,
 avoids simultaneous periodic neighbor sweeps, and does not send flooded

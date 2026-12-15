@@ -2262,7 +2262,7 @@ class RepeaterDaemon:
             await self._shutdown_step("room servers", self.text_helper.cleanup())
 
         # Stop polling before neighbours, storage and radio teardown.
-        if self.polling_service is not None:
+        if getattr(self, "polling_service", None) is not None:
             await self._shutdown_step("native polling", self.polling_service.stop())
 
         # Stop the neighbours publication loop.

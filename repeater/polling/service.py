@@ -179,7 +179,7 @@ class PollingService:
     async def _claim(self, session, now, mono):
         if not self.settings.community:
             return
-        open_gate = not self.policy.blocked and self.policy.permits("", now)
+        open_gate = self.policy.permits("", now) and mono - self.owners_at <= 1800
         cap = self.settings.capacity if open_gate else Capacity(max_slots=self.settings.capacity.max_slots)
         assigned = self.assigned if open_gate else ()
         states = {
@@ -251,8 +251,11 @@ class PollingService:
             age = mono - self.owners_at
             self.assigned = self.settings.capacity.allocate(
                 self.owners, neighbors, owners_age_seconds=age,
-                coordinated=self.settings.community and not self.policy.blocked,
+                coordinated=self.settings.community and self.policy.permits("", now),
             )
+            active = set(self.settings.capacity.local) | set(self.assigned)
+            self.results = {k: v for k, v in self.results.items() if k in active}
+            self.outbox = {k: v for k, v in self.outbox.items() if k in active}
             session = self._session()
             if session is None or self.policy.reading_format != "telemetry":
                 self.bound_session = None
@@ -353,8 +356,21 @@ class PollingService:
             "local_targets": list(self.settings.capacity.local),
             "assigned_targets": list(self.assigned),
             "max_slots": self.settings.capacity.max_slots,
-            "request_slots": self.settings.capacity.free_slots(self.assigned),
+            "request_slots": (
+                self.settings.capacity.free_slots(self.assigned)
+                if self.settings.experimental_tx and self.settings.community
+                and self.policy.permits("", datetime.now(timezone.utc)) else 0
+            ),
             "active": self.scheduler.active,
             "poll_key": self.poll_identity.get_public_key().hex() if self.poll_identity else None,
-            "results": self.results,
+            # Do not expose raw LPP, coordinates or secrets through MQTT status.
+            "results": {
+                key: {
+                    **{k: v for k, v in state.items() if k != "measurement"},
+                    **{k: v for k, v in state.get("measurement", {}).items()
+                       if k in ("battery_mv", "temperature_c", "rssi", "snr")},
+                }
+                for key, state in list(self.results.items())
+                if key in self.settings.capacity.local or key in self.assigned
+            },
         }

@@ -1,6 +1,6 @@
 """One direct guest poll using the daemon's existing packet injector.
 
-Not automatically started by the daemon yet. The caller must enforce policy,
+The calling service must enforce policy,
 fresh neighbor reachability, duty cycle and persistent admin-stop state.
 """
 
