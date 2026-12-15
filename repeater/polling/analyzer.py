@@ -46,6 +46,7 @@ class Policy:
     max_requests: int = 2
     blocked: bool = True
     reading_format: str = ""
+    version: str = ""
     excluded: frozenset[str] = frozenset()
     node_windows: dict = field(default_factory=dict)
     paused_until: datetime | None = None
@@ -88,6 +89,7 @@ class Policy:
             max_requests=_int(body.get("max_requests"), 1, 3, 2),
             blocked=blocked,
             reading_format=mode,
+            version=str(body.get("version") or "")[:15],
             excluded=frozenset(node_key(k) for k in excluded),
             node_windows={
                 node_key(k): _int(v, 1800, 86400, 86400)
@@ -140,8 +142,10 @@ class AnalyzerClient:
             raise ValueError("control response must be an object")
         return result
 
-    async def refresh(self):
+    async def refresh(self, *, community=True):
         """Return a complete owners/policy snapshot, never a partial update."""
+        if not community:
+            return {}, Policy.parse(await asyncio.to_thread(self._get, "policy"))
         owners = await asyncio.to_thread(self._get, "owners")
         nodes = owners.get("nodes")
         if not isinstance(nodes, dict):

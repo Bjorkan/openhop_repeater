@@ -60,7 +60,7 @@ def build_pollkey(identity, polling_identity, *, origin, timestamp):
 def build_claim(
     identity, polling_identity, *, origin, timestamp, analyzer_host,
     capacity: Capacity, assigned, community: bool, interval_minutes: int,
-    target_states=None,
+    target_states=None, excluded=(), policy_version="",
 ):
     """Build a signed snapshot; callers pass only currently held assignments.
 
@@ -87,9 +87,13 @@ def build_claim(
         request_slots=capacity.free_slots(assigned) if community else 0,
         poll_interval=interval_minutes,
         nodes=[],
+        policy_version=policy_version,
     )
     target_states = target_states or {}
+    excluded = set(excluded)
     for key in (*capacity.local, *assigned):
+        if key in excluded:
+            continue
         state = target_states.get(key, {})
         node = {
             "node_id": key,
@@ -97,7 +101,7 @@ def build_claim(
             "misses": state.get("misses", 0),
             "requested": key in assigned,
             "key": state.get("key", "own"),
-            "reply_hops": 0,
+            "reply_hops": state.get("reply_hops", 0),
             "via": None,
         }
         if (
@@ -109,6 +113,9 @@ def build_claim(
             if state["access"] not in _ACCESS:
                 raise ValueError("invalid access role")
             node["access"] = state["access"]
+        for advisory in ("last_attempt", "last_ok", "snr"):
+            if advisory in state:
+                node[advisory] = state[advisory]
         msg["nodes"].append(node)
     nodes = sorted(
         f'{n["node_id"]}:{n["state"]}:{n["misses"]}:{int(n["requested"])}:'

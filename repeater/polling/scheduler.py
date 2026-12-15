@@ -25,9 +25,10 @@ class Scheduler:
         self.backoff_until = {}
         self.misses = defaultdict(int)
         self.flooded = defaultdict(int)
+        self.last_success = {}
 
     def choose(self, *, monotonic, utc_now: datetime, neighbors, owners, owners_age,
-               policy: Policy, coordinated, radio_busy=False, unusable=()):
+               policy: Policy, coordinated, radio_busy=False, unusable=(), held_assignments=None):
         """Choose only a reachable, due target; reserve it before sending.
 
         The caller passes the direct-neighbor age in seconds and a fresh control
@@ -43,7 +44,7 @@ class Scheduler:
         eligible = {node_key(k) for k, age in neighbors.items() if 0 <= age < MAX_NEIGHBOR_AGE}
         assigned = self.capacity.allocate(
             owners, eligible, owners_age_seconds=owners_age, coordinated=coordinated,
-        )
+        ) if held_assignments is None else tuple(held_assignments)
         due = []
         for key in (*self.capacity.local, *assigned):
             if (key not in eligible or key in self.admin_stops or key in unusable
@@ -70,7 +71,10 @@ class Scheduler:
                     continue
             else:
                 self.standby_since.pop(key, None)
-            if key in self.last and monotonic - self.last[key] < window:
+            retry = (self.misses[key] == 1 and key in self.last_success
+                     and monotonic - self.last_success[key] < 86400 and not standby)
+            interval = min(window, 1200) if retry else window
+            if key in self.last and monotonic - self.last[key] < interval:
                 continue
             if coordinated and entry.get("latest_ts"):
                 try:
@@ -105,6 +109,8 @@ class Scheduler:
             key = self.active
             measurement = result.measurement or {}
             self.misses[key] = 0 if result.state == "ok" else self.misses[key] + 1
+            if result.state == "ok":
+                self.last_success[key] = monotonic
             self.flooded[key] = (self.flooded[key] + 1 if result.state == "ok"
                                  and measurement.get("reply_hops") != 0 else 0)
             if measurement.get("battery_mv") == 0 or self.flooded[key] >= 2:

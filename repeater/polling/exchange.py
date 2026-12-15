@@ -69,6 +69,8 @@ class DirectExchange:
             ).digest()
             if fingerprint in self._login_fingerprints:
                 return False
+            if len(self._login_fingerprints) >= 1024:
+                self._login_fingerprints.pop()
             self._login_fingerprints.add(fingerprint)
             if access == "admin" and self.safety_state is not None:
                 try:
@@ -192,6 +194,8 @@ class DirectExchange:
             )
             # Flooded replies are accepted, but their actual hop count is not
             # inferred from a mutable route. Leave reply_hops unknown.
-            if packet.is_route_direct() and packet.get_path_hash_count() == 0:
+            if packet.get_path_hash_count() == 0:
                 measurement["reply_hops"] = 0
+            elif packet.is_route_flood():
+                measurement["reply_hops"] = packet.get_path_hash_count()
             return Result("ok", measurement, sampled_at, access, password if password in ("", "hello") else None)

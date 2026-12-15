@@ -49,11 +49,13 @@ class Passwords:
     """Track failed versions only while a requested seat is held."""
     failed: dict = field(default_factory=dict)
     learned: dict = field(default_factory=dict)
+    guest_misses: dict = field(default_factory=dict)
 
     def prune(self, held):
         held = set(held)
         self.failed = {k: v for k, v in self.failed.items() if k in held}
         self.learned = {k: v for k, v in self.learned.items() if k in held}
+        self.guest_misses = {k: v for k, v in self.guest_misses.items() if k in held}
 
     def choose(self, observer, target, entry, day):
         if "pw" in entry:
@@ -63,7 +65,9 @@ class Passwords:
             return (password,), version
         if target in self.learned:
             return (self.learned[target],), None
-        return ("", "hello") if day % 2 == 0 else ("hello", ""), None
+        if self.guest_misses.get(target, 0) >= 2:
+            return (("",) if day % 2 == 0 else ("hello",)), None
+        return ("", "hello"), None
 
     def record(self, target, version, result):
         if result.state == "admin_stop":
@@ -74,5 +78,9 @@ class Passwords:
                 versions[version] = min(2, versions.get(version, 0) + 1)
             else:
                 versions.pop(version, None)
+        elif result.state == "login_failed":
+            self.guest_misses[target] = self.guest_misses.get(target, 0) + 1
+            self.learned.pop(target, None)
         elif result.access is not None and result.password in ("", "hello"):
             self.learned[target] = result.password
+            self.guest_misses.pop(target, None)

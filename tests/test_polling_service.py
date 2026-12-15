@@ -53,6 +53,8 @@ async def test_binding_must_be_acknowledged_on_each_session(tmp_path):
     assert not await service._bind(session, now)
     assert service.bound_session is None
     receipt.is_published.return_value = True
+    assert not await service._bind(session, now)  # rate limited after failure
+    service.binding_attempt -= 61
     assert await service._bind(session, now)
     assert service.bound_session == session
     assert mqtt.publish_polling.call_count == 2

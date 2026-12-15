@@ -43,6 +43,9 @@ class PollingService:
         self.control_attempt = -float("inf")
         self.first_claim = None
         self.claim_attempt = -float("inf")
+        self.last_claim_at = -float("inf")
+        self.binding_attempt = -float("inf")
+        self.binding_session = None
         self.claim_signature = None
         self.bound_session = None
         self.assigned = ()
@@ -173,6 +176,11 @@ class PollingService:
         if self.bound_session == session:
             return True
         self.bound_session = None
+        mono = time.monotonic()
+        if self.binding_session == session and mono - self.binding_attempt < 60:
+            return False
+        self.binding_session = session
+        self.binding_attempt = mono
         message = build_pollkey(self.node_identity, self.poll_identity, origin=self.origin,
                                 timestamp=now)
         if await self._publish("pollkey", message, session):
@@ -186,15 +194,9 @@ class PollingService:
         open_gate = self.policy.permits("", now) and mono - self.owners_at <= 1800
         cap = self.settings.capacity if open_gate else Capacity(max_slots=self.settings.capacity.max_slots)
         assigned = self.assigned if open_gate else ()
-        # Excluded local seats remain reserved but are not advertised as targets.
+        # Excluded local seats remain reserved, but are omitted from claims.
         excluded = set(self.policy.excluded)
         excluded.update(k for k, v in self.owners.items() if v.get("excluded"))
-        cap = Capacity(tuple(k for k in cap.local if k not in excluded), cap.max_slots, cap.offer_unused)
-        assigned = tuple(k for k in assigned if k not in excluded)
-        if excluded.intersection(self.settings.capacity.local):
-            # Never offer the reserved excluded seats to an analyzer.
-            cap = Capacity(cap.local, cap.max_slots, False)
-            assigned = ()
         states = {
             k: {**self.results.get(k, {}), "key": "password" if k in assigned and "pw" in self.owners.get(k, {}) else "own"}
             for k in (*cap.local, *assigned)
@@ -207,18 +209,21 @@ class PollingService:
             timestamp=now, analyzer_host=self.client.host,
             capacity=cap, assigned=assigned, community=open_gate,
             interval_minutes=self.settings.interval_minutes, target_states=states,
+            excluded=excluded, policy_version=self.policy.version,
         )
         shape = (session, open_gate, tuple(
-            (n["node_id"], n["requested"], n["state"] in ("admin_stop", "login_failed"))
+            (n["node_id"], n["requested"], n["key"],
+             n["state"] if n["state"] in ("admin_stop", "login_failed") else "")
             for n in message["nodes"]
         ), message["request_slots"])
         if mono - self.claim_attempt < 60 or (
-            shape == self.claim_signature and mono - self.claim_attempt < 1800
+            shape == self.claim_signature and mono - self.last_claim_at < 1800
         ):
             return
         self.claim_attempt = mono
         if await self._publish("polling", message, session):
             self.claim_signature = shape
+            self.last_claim_at = mono
             if self.first_claim is None and open_gate:
                 self.first_claim = mono
 
@@ -253,7 +258,7 @@ class PollingService:
             if mono - self.control_attempt >= CONTROL_INTERVAL:
                 self.control_attempt = mono
                 try:
-                    owners, policy = await self.client.refresh()
+                    owners, policy = await self.client.refresh(community=self.settings.community)
                     if not self._config_valid():
                         return
                     self.owners, self.policy = owners, policy
@@ -263,10 +268,11 @@ class PollingService:
             mono = time.monotonic()
             age = mono - self.owners_at
             self.assigned = self.settings.capacity.allocate(
-                self.owners, neighbors, owners_age_seconds=age,
+                self.owners, [k for k in neighbors if self.policy.permits(k, now)], owners_age_seconds=age,
                 coordinated=self.settings.community and self.policy.permits("", now),
             )
             active = set(self.settings.capacity.local) | set(self.assigned)
+            self.passwords.prune(active)
             self.results = {k: v for k, v in self.results.items() if k in active}
             self.outbox = {k: v for k, v in self.outbox.items() if k in active}
             session = self._session()
@@ -293,6 +299,9 @@ class PollingService:
             self.phase = "startup_hold"
             return
         held = set(self.settings.capacity.local) | set(self.assigned)
+        for key in held:
+            if key not in neighbors and key not in self.safety.admin_stops:
+                self.results.setdefault(key, {})["state"] = "not_direct"
         self.passwords.prune(held)
         credentials = {}
         unusable = set()
@@ -302,14 +311,14 @@ class PollingService:
                     self.node_identity, key, self.owners.get(key, {}) if key in self.assigned else {},
                     now.toordinal(),
                 )
-            except Exception:
+            except (ValueError, RuntimeError, TypeError):
                 unusable.add(key)
                 self.results[key] = {"state": "login_failed", "misses": 2}
         chosen = self.scheduler.choose(
             monotonic=mono, utc_now=now, neighbors=neighbors,
             owners=self.owners if self.settings.community else {}, owners_age=age,
             policy=self.policy, coordinated=self.client is not None,
-            radio_busy=self._radio_busy(), unusable=unusable,
+            radio_busy=self._radio_busy(), unusable=unusable, held_assignments=self.assigned,
         )
         if chosen is None:
             self.phase = "scheduled"
@@ -331,7 +340,10 @@ class PollingService:
             previous = self.results.get(chosen, {})
             misses = 0 if result.state == "ok" else min(255, previous.get("misses", 0) + 1)
             state = {"state": result.state, "misses": misses,
+                     "last_attempt": now.isoformat(),
                      "key": "password" if credentials[chosen][1] is not None else "own"}
+            if previous.get("last_ok"):
+                state["last_ok"] = previous["last_ok"]
             if result.access:
                 state["access"] = result.access
             if result.state == "admin_stop":
@@ -345,8 +357,14 @@ class PollingService:
             if result.measurement:
                 state["measurement"] = result.measurement
                 state["sampled_at"] = result.sampled_at.isoformat()
+                state["last_ok"] = state["sampled_at"]
+                for field in ("reply_hops", "snr"):
+                    if field in result.measurement:
+                        state[field] = result.measurement[field]
                 if self.client and self._config_valid():
                     self.outbox[chosen] = (kind, result, chosen in self.assigned, state["key"])
+            if chosen in self.safety.admin_stops:
+                state["state"] = "admin_stop"
             self.results[chosen] = state
         finally:
             self.scheduler.finish(admin=chosen in self.safety.admin_stops,
