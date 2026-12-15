@@ -6,6 +6,7 @@ credentials, targets or coordinator state.
 """
 
 import asyncio
+import copy
 import logging
 import time
 from datetime import datetime, timezone
@@ -62,6 +63,7 @@ class PollingService:
         self.routes = DirectRoutes()
         self.active_radio = None
         self.started_at = time.monotonic()
+        self.broker_config = self._selected_broker_config()
         if not settings.experimental_tx:
             return
         validate_broker(settings, daemon.config.get("mqtt_brokers") or {})
@@ -94,6 +96,13 @@ class PollingService:
     def busy(self):
         return self.scheduler.active is not None
 
+    def _selected_broker_config(self):
+        if not self.settings.broker:
+            return None
+        mqtt = self.daemon.config.get("mqtt_brokers") or {}
+        return copy.deepcopy(next((b for b in mqtt.get("brokers", [])
+                                   if isinstance(b, dict) and b.get("name") == self.settings.broker), None))
+
     def _config_valid(self):
         try:
             validate_broker(self.settings, self.daemon.config.get("mqtt_brokers") or {})
@@ -101,10 +110,12 @@ class PollingService:
                 not self.stopped
                 and Settings.parse(self.daemon.config) == self.settings
                 and self.daemon.local_identity is self.node_identity
+                and self.daemon.config["repeater"]["node_name"] == self.origin
+                and self._selected_broker_config() == self.broker_config
                 and self.poll_identity.get_public_key()[0] not in self._prefixes()
                 and not self.safety.failed
             )
-        except (ValueError, AttributeError, TypeError):
+        except (ValueError, AttributeError, TypeError, KeyError):
             return False
 
     def _radio_ids(self):
@@ -139,6 +150,8 @@ class PollingService:
         if not self._config_valid() or self._radio_busy() or not clock_synchronized():
             return False
         if (self.daemon.config.get("repeater") or {}).get("mode") == "no_tx":
+            return False
+        if not self.admin_drill and self.scheduler.active not in self._neighbors():
             return False
         if self.client and not self.admin_drill:
             if not self.policy.permits(self.scheduler.active, datetime.now(timezone.utc)):
@@ -469,6 +482,8 @@ class PollingService:
             "request_slots": (
                 self.settings.capacity.free_slots(self.assigned)
                 if self.settings.experimental_tx and self.settings.community
+                and self.bound_session is not None
+                and time.monotonic() - self.owners_at <= 1800
                 and self.policy.permits("", datetime.now(timezone.utc)) else 0
             ),
             "active": self.scheduler.active,

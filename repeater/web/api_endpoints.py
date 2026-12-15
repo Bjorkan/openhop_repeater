@@ -1,3 +1,4 @@
+import asyncio
 import copy
 import json
 import logging
@@ -3343,7 +3344,7 @@ class APIEndpoints:
         if not is_owner_session():
             return self._owner_session_required("clear a polling admin stop")
         data = cherrypy.request.json or {}
-        if data.get("confirm") is not True:
+        if not isinstance(data, dict) or data.get("confirm") is not True:
             return self._error("Explicit confirmation required")
         service = getattr(self.daemon_instance, "polling_service", None)
         if service is None or self.event_loop is None:

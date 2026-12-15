@@ -77,3 +77,21 @@ async def test_changed_settings_hold_the_old_service(tmp_path):
     assert service.phase == "restart_required"
     d.router.inject_packet.assert_not_awaited()
     await service.stop()
+
+
+@pytest.mark.asyncio
+async def test_selected_broker_change_holds_old_service(tmp_path):
+    d = daemon()
+    broker = {"name": "Beacon", "enabled": True, "polling": True,
+              "format": "meshcoretomqtt", "host": "old.example"}
+    d.config["mqtt_brokers"] = {"brokers": [broker], "polling": {
+        "enabled": True, "experimental_tx": True, "broker": "Beacon",
+        "analyzer_url": "https://example.org", "community": True,
+    }}
+    service = PollingService(d, Settings.parse(d.config), tmp_path)
+    assert service._config_valid()
+    broker["host"] = "new.example"
+    await service.tick()
+    assert service.phase == "restart_required"
+    d.router.inject_packet.assert_not_awaited()
+    await service.stop()
