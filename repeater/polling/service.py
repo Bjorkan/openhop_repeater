@@ -312,6 +312,7 @@ class PollingService:
             )
             active = set(self.settings.capacity.local) | set(self.assigned)
             self.passwords.prune(active)
+            self.exchange.prune(active)
             self.results = {k: v for k, v in self.results.items() if k in active}
             self.outbox = {k: v for k, v in self.outbox.items() if k in active}
             session = self._session()
@@ -369,7 +370,7 @@ class PollingService:
         try:
             self.safety.mark_attempt(chosen)
             kind = (polling.STATUS if mono - self.last_status.get(chosen, -float("inf"))
-                    >= 21600 else polling.TELEMETRY)
+                    >= self.settings.status_interval_hours * 3600 else polling.TELEMETRY)
             if kind == polling.STATUS:
                 self.last_status[chosen] = mono
                 self.safety.last_status[chosen] = int(time.time())
@@ -421,6 +422,16 @@ class PollingService:
                 self.safety.backoff_until[chosen] = int(time.time() + remaining)
                 self.safety.save()
             self.phase = "scheduled"
+
+    async def clear_admin_stop(self, key):
+        key = node_key(key)
+        if self.safety is None or self.busy or not self._config_valid():
+            raise ValueError("poller not ready or busy")
+        self.safety.clear_admin(key)
+        self.scheduler.admin_stops.discard(key)
+        self.results.pop(key, None)
+        self.exchange._sessions.pop(bytes.fromhex(key), None)
+        return True
 
     async def process_response_packet(self, packet):
         return await self.exchange.process_response_packet(packet) if self.exchange else False

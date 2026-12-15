@@ -7,6 +7,7 @@ type Settings = {
   experimental_tx: boolean;
   max_targets: number;
   interval_minutes: number;
+  status_interval_hours: number;
   targets: string[];
   community: boolean;
   offer_unused_slots: boolean;
@@ -20,13 +21,14 @@ type Reading = { state: string; misses?: number; battery_mv?: number; temperatur
 type Runtime = {
   phase: string; local_targets: string[]; assigned_targets: string[];
   max_slots: number; request_slots: number; poll_key: string | null;
+  admin_stops?: string[]; admin_removed?: string[];
   results: Record<string, Reading>;
 };
 type Config = { settings: Partial<Settings>; neighbors: Neighbor[]; brokers: Broker[] };
 
 const props = defineProps<{ disabled?: boolean }>();
 const initial = (): Settings => ({
-  enabled: false, experimental_tx: false, max_targets: 8, interval_minutes: 60,
+  enabled: false, experimental_tx: false, max_targets: 8, interval_minutes: 60, status_interval_hours: 6,
   targets: [], community: false, offer_unused_slots: false, analyzer_url: '',
   broker: '', include_gps: false,
 });
@@ -49,6 +51,16 @@ const compatible = computed(() => brokers.value.filter(b => b.enabled &&
 const names = computed(() => Object.fromEntries(neighbors.value.map(n => [n.public_key, n.name])));
 const label = (key: string) => names.value[key] || key.slice(0, 12);
 const unknownTargets = computed(() => draft.value.targets.filter(k => !names.value[k]));
+
+async function clearStop(key: string) {
+  if (!window.confirm('Clear the persistent admin stop for ' + label(key) + '? Only proceed after checking its permissions.')) return;
+  error.value = '';
+  try {
+    const response = await ApiService.post('/polling_clear_admin_stop', { public_key: key, confirm: true });
+    if (!response.success) throw new Error(response.error || 'Could not clear admin stop');
+    await refreshRuntime();
+  } catch (e) { error.value = e instanceof Error ? e.message : 'Could not clear admin stop'; }
+}
 
 function toggle(key: string) {
   key = key.trim().toLowerCase();
@@ -143,6 +155,7 @@ onUnmounted(() => { if (timer !== undefined) clearInterval(timer); });
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <label>Maximum targets<input v-model.number="draft.max_targets" type="number" min="1" max="8" class="cfg-input" /></label>
           <label>Interval (minutes)<input v-model.number="draft.interval_minutes" type="number" min="30" max="1440" class="cfg-input" /></label>
+          <label>Status interval (hours)<select v-model.number="draft.status_interval_hours" class="cfg-input"><option v-for="hours in [1, 3, 6, 12, 24]" :key="hours" :value="hours">{{ hours }}</option></select></label>
         </div>
         <div class="grid grid-cols-3 gap-3 text-center">
           <div><div class="text-2xl font-medium">{{ draft.targets.length }}</div><div class="text-xs">Local seats</div></div>
@@ -187,6 +200,10 @@ onUnmounted(() => { if (timer !== undefined) clearInterval(timer); });
       <h4 class="font-medium">Running polling status</h4>
       <p class="text-xs text-content-secondary">{{ runtime.local_targets.length }} local · {{ runtime.assigned_targets.length }} assigned · {{ runtime.request_slots }} free offered</p>
       <p v-if="runtime.poll_key" class="text-xs font-mono break-all">Polling key: {{ runtime.poll_key }}</p>
+      <div v-for="key in runtime.admin_stops ?? []" :key="'stop-' + key" class="flex flex-wrap gap-2 items-center text-sm text-accent-amber">
+        <span>{{ label(key) }} · Admin stopped · {{ runtime.admin_removed?.includes(key) ? 'Self-removal verified' : 'Removal not verified' }}</span>
+        <button type="button" class="btn-primary" :disabled="disabled || saving" @click="clearStop(key)">Clear stop</button>
+      </div>
       <div v-for="key in [...runtime.local_targets, ...runtime.assigned_targets]" :key="key" class="flex justify-between gap-2 text-sm">
         <span>{{ label(key) }} · {{ runtime.assigned_targets.includes(key) ? 'Analyzer' : 'Local' }}</span>
         <span>{{ runtime.results[key]?.state ?? 'pending' }}<template v-if="runtime.results[key]?.battery_mv != null"> · {{ ((runtime.results[key]?.battery_mv ?? 0) / 1000).toFixed(2) }} V</template></span>

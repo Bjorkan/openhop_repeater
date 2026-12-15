@@ -14,6 +14,7 @@ class Settings:
     broker: str = ""
     analyzer_url: str = ""
     interval_minutes: int = 60
+    status_interval_hours: int = 6
     community: bool = False
     include_gps: bool = False
 
@@ -27,7 +28,7 @@ class Settings:
         if type(enabled) is not bool:
             raise ValueError("polling enabled must be boolean")
         known = {"enabled", "experimental_tx", "max_targets", "interval_minutes", "targets",
-                 "community", "offer_unused_slots", "analyzer_url", "broker", "include_gps"}
+                 "community", "offer_unused_slots", "analyzer_url", "broker", "include_gps", "status_interval_hours"}
         if set(raw) - known:
             raise ValueError("unknown polling setting")
         if not enabled:
@@ -57,10 +58,13 @@ class Settings:
         minutes = raw.get("interval_minutes", 60)
         if type(minutes) is not int or not 30 <= minutes <= 1440:
             raise ValueError("interval_minutes must be 30–1440")
+        hours = raw.get("status_interval_hours", 6)
+        if type(hours) is not int or hours not in (1, 3, 6, 12, 24):
+            raise ValueError("status_interval_hours must be 1, 3, 6, 12 or 24")
         return cls(
             enabled=True, experimental_tx=raw.get("experimental_tx", False),
             capacity=Capacity(tuple(targets), raw.get("max_targets", 8), offer),
-            broker=broker, analyzer_url=url, interval_minutes=minutes,
+            broker=broker, analyzer_url=url, interval_minutes=minutes, status_interval_hours=hours,
             community=community, include_gps=raw.get("include_gps", False),
         )
 

@@ -119,3 +119,13 @@ class SafetyState:
             raise ValueError("target is not admin-stopped")
         self.admin_verified.add(key)
         self.save()
+
+
+
+    def clear_admin(self, target):
+        key = node_key(target)
+        if key not in self.admin_stops:
+            raise ValueError("target is not admin-stopped")
+        self.admin_stops.remove(key)
+        self.admin_verified.discard(key)
+        self.save()

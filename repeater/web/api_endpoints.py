@@ -3297,7 +3297,7 @@ class APIEndpoints:
         settings = {k: raw[k] for k in (
             "enabled", "experimental_tx", "max_targets", "interval_minutes",
             "targets", "community", "offer_unused_slots", "analyzer_url",
-            "broker", "include_gps"
+            "broker", "include_gps", "status_interval_hours"
         ) if isinstance(raw, dict) and k in raw}
         candidates = []
         try:
@@ -3330,6 +3330,32 @@ class APIEndpoints:
                 if isinstance(b, dict) and b.get("name")
             ],
         })
+
+    @cherrypy.expose
+    @cherrypy.tools.json_out()
+    @cherrypy.tools.json_in()
+    def polling_clear_admin_stop(self):
+        """Explicit owner-only acknowledgement of a previously stopped target."""
+        self._set_cors_headers()
+        if cherrypy.request.method == "OPTIONS":
+            return ""
+        self._require_post()
+        if not is_owner_session():
+            return self._owner_session_required("clear a polling admin stop")
+        data = cherrypy.request.json or {}
+        if data.get("confirm") is not True:
+            return self._error("Explicit confirmation required")
+        service = getattr(self.daemon_instance, "polling_service", None)
+        if service is None or self.event_loop is None:
+            return self._error("Polling service unavailable")
+        try:
+            future = asyncio.run_coroutine_threadsafe(
+                service.clear_admin_stop(data.get("public_key")), self.event_loop
+            )
+            future.result(timeout=5)
+            return self._success("Admin stop cleared; the next scheduled poll will recheck login")
+        except Exception as exc:
+            return self._error(str(exc))
 
     @cherrypy.expose
     @cherrypy.tools.json_out()

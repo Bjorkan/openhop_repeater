@@ -860,6 +860,7 @@ mqtt_brokers:
   #   experimental_tx: false
   #   max_targets: 8
   #   interval_minutes: 60
+  #   status_interval_hours: 6       # 1, 3, 6, 12 or 24
   #   targets: []                  # full 64-character repeater public keys
   #   community: false
   #   offer_unused_slots: false
