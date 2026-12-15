@@ -7,7 +7,7 @@ fresh neighbor reachability, duty cycle and persistent admin-stop state.
 import asyncio
 import hashlib
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from openhop_core.protocol import polling
@@ -19,6 +19,7 @@ class Result:
     measurement: dict | None = None
     sampled_at: datetime | None = None
     access: str | None = None
+    password: str | None = field(default=None, repr=False, compare=False)
 
 
 class DirectExchange:
@@ -136,7 +137,7 @@ class DirectExchange:
                 return False
 
     async def run(self, target: bytes, *, login_timestamp: int, kind,
-                  password="", include_gps=False):
+                  password="", include_gps=False, passwords=None):
         """Perform login, teach zero-hop route, request one reading.
 
         An admin answer is returned as admin_stop with no additional traffic.
@@ -144,10 +145,18 @@ class DirectExchange:
         This first exchange has no automatic retries or custom admin commands.
         """
         async with self._lock:
-            login = polling.build_login(
-                self.identity, target, login_timestamp, password
-            )
-            access = await self._wait(target, None, login)
+            access = None
+            candidates = (password,) if passwords is None else tuple(passwords)
+            for i, password in enumerate(candidates[:2]):
+                if i:
+                    if self.safety_state is None:
+                        break
+                    await asyncio.sleep(8)
+                    login_timestamp = self.safety_state.timestamp()
+                login = polling.build_login(self.identity, target, login_timestamp, password)
+                access = await self._wait(target, None, login)
+                if access is not None:
+                    break
             if access is None:
                 return Result("login_failed")
             if access == "admin":
@@ -185,4 +194,4 @@ class DirectExchange:
             # inferred from a mutable route. Leave reply_hops unknown.
             if packet.is_route_direct() and packet.get_path_hash_count() == 0:
                 measurement["reply_hops"] = 0
-            return Result("ok", measurement, sampled_at, access)
+            return Result("ok", measurement, sampled_at, access, password if password in ("", "hello") else None)

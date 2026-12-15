@@ -21,14 +21,18 @@ class Scheduler:
         self.last_started = None
         self.active = None
         self.admin_stops = set()
+        self.standby_since = {}
+        self.backoff_until = {}
+        self.misses = defaultdict(int)
+        self.flooded = defaultdict(int)
 
     def choose(self, *, monotonic, utc_now: datetime, neighbors, owners, owners_age,
-               policy: Policy, coordinated, radio_busy=False):
+               policy: Policy, coordinated, radio_busy=False, unusable=()):
         """Choose only a reachable, due target; reserve it before sending.
 
         The caller passes the direct-neighbor age in seconds and a fresh control
         snapshot. Coordinated mode deliberately holds on stale control data.
-        Password-envelope targets are not yet supported and are skipped.
+        Unusable credentials are excluded by the service.
         """
         if self.active is not None or radio_busy:
             return None
@@ -42,23 +46,30 @@ class Scheduler:
         )
         due = []
         for key in (*self.capacity.local, *assigned):
-            if key not in eligible or key in self.admin_stops:
+            if (key not in eligible or key in self.admin_stops or key in unusable
+                or monotonic < self.backoff_until.get(key, 0)):
                 continue
             entry = owners.get(key, {}) if coordinated else {}
             if coordinated and (
                 not policy.permits(key, utc_now) or entry.get("excluded")
                 or entry.get("role") in ("excluded", "paused", "disabled")
-                or (key in assigned and "pw" in entry)
-            ):
-                continue
-            # Standby is deliberately held until failover is explicitly implemented.
-            if coordinated and (
-                entry.get("role") == "standby"
-                or (entry and not entry.get("role") and not entry.get("mine"))
             ):
                 continue
             window = max(self.interval, policy.direct_s if coordinated else 3600,
                          policy.node_windows.get(key, 0) if coordinated else 0)
+            standby = coordinated and bool(entry) and (
+                entry.get("role") == "standby"
+                or (entry.get("role") not in ("polling", "independent") and not entry.get("mine"))
+            )
+            if standby:
+                since = self.standby_since.setdefault(key, monotonic)
+                rank = entry.get("standby_rank", 1)
+                rank = min(255, max(1, rank)) if type(rank) is int else 1
+                window += policy.grace_s * rank
+                if monotonic - since < window:
+                    continue
+            else:
+                self.standby_since.pop(key, None)
             if key in self.last and monotonic - self.last[key] < window:
                 continue
             if coordinated and entry.get("latest_ts"):
@@ -85,9 +96,17 @@ class Scheduler:
         self.attempts[chosen].append(monotonic)
         return chosen
 
-    def finish(self, *, admin=False):
+    def finish(self, *, admin=False, result=None, monotonic=None):
         if self.active is None:
             raise RuntimeError("no active poll")
         if admin:
             self.admin_stops.add(self.active)
+        if result is not None and monotonic is not None:
+            key = self.active
+            measurement = result.measurement or {}
+            self.misses[key] = 0 if result.state == "ok" else self.misses[key] + 1
+            self.flooded[key] = (self.flooded[key] + 1 if result.state == "ok"
+                                 and measurement.get("reply_hops") != 0 else 0)
+            if measurement.get("battery_mv") == 0 or self.flooded[key] >= 2:
+                self.backoff_until[key] = monotonic + max(86400, self.interval)
         self.active = None
