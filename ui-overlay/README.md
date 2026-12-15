@@ -1,17 +1,21 @@
 # Native polling UI source overlay
 
 The normal Repeater bundle is generated from a separate RepeaterUI repository.
-This source overlay is intentionally stored in the user's Repeater fork, rather
+The source overlay is intentionally stored in the user's Repeater fork, rather
 than modifying the upstream UI repository or editing minified assets. It adds
 a polling section to the MQTT settings view, using its existing API client and
 configuration styling.
 
-The preview workflow checks out the same immutable UI revision as the bundled
-frontend, applies the overlay, type-checks, runs UI unit tests and builds a
-preview artifact. That artifact has modified source provenance and is NOT the
-verified production bundle. To distribute it normally, commit the source
-changes in an authorized UI fork, build the complete clean source tree and
-follow docs/frontend-packaging.md. No pull request is necessary for testing.
+The UI workflow checks out the same immutable UI revision as the bundled
+frontend, applies the committed overlay, type-checks, runs UI unit tests and
+builds the whole bundle. A version 2 provenance manifest records the original
+source commit, lockfile digest, exact Repeater fork commit and overlay file
+digests. The generated inventory is verified before packaging.
+
+The separate staging job can commit only generated assets to
+`Bjorkan/openhop_repeater:feature/native-polling` after verification, never
+force-pushes, and never opens a pull request. If the branch moved or Actions
+cannot write, it fails safely and the built artifact remains available.
 
 Run locally in an isolated UI checkout:
 ```sh

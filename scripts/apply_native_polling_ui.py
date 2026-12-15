@@ -19,6 +19,8 @@ def main():
     commit = subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip()
     if commit != BASE:
         parser.error("Use the pinned UI source commit " + BASE)
+    if subprocess.check_output(["git", "-C", str(source), "status", "--porcelain"], text=True).strip():
+        parser.error("Use a clean UI source checkout")
     component = source / "src/components/configuration/NativePollingSettings.vue"
     parent = component.with_name("LetsMeshSettings.vue")
     original = parent.read_text()

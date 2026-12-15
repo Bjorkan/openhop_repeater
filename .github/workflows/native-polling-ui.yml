@@ -6,6 +6,7 @@ on:
     paths:
       - ui-overlay/**
       - scripts/apply_native_polling_ui.py
+      - scripts/check_frontend_bundle.py
       - .github/workflows/native-polling-ui.yml
   workflow_dispatch:
 permissions:
@@ -15,16 +16,22 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: actions/checkout@v5
         with:
           repository: openhop-dev/openHop_RepeaterUI
           ref: b5f0e322e69240878db57352bdaac9fe011f30c3
           path: ui-source
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: ui-source/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - run: python scripts/apply_native_polling_ui.py ui-source
       - working-directory: ui-source
         run: npm ci
@@ -34,7 +41,42 @@ jobs:
         run: npm run test:unit -- --run
       - working-directory: ui-source
         run: npm run build-only -- --outDir ../polling-ui-preview
+      - name: Record fork overlay provenance
+        run: python scripts/check_frontend_bundle.py --root polling-ui-preview --record-overlay ui-source
       - uses: actions/upload-artifact@v4
         with:
           name: native-polling-ui-preview
           path: polling-ui-preview
+  stage-bundle:
+    needs: ui
+    if: github.repository == 'Bjorkan/openhop_repeater' && github.ref == 'refs/heads/feature/native-polling'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-polling-ui-preview
+          path: polling-ui-preview
+      - name: Verify and stage complete generated bundle
+        run: |
+          python scripts/check_frontend_bundle.py --root polling-ui-preview
+          rm -rf repeater/web/html
+          mv polling-ui-preview repeater/web/html
+          python scripts/check_frontend_bundle.py
+          python -m pip install pytest
+          python -m pytest -q tests/test_bundled_frontend.py
+          git add -- repeater/web/html
+      - name: Commit only on the user's feature branch
+        run: |
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "build: stage verified native polling UI bundle"
+          git push origin HEAD:refs/heads/feature/native-polling
