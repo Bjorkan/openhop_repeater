@@ -32,15 +32,15 @@ class Scheduler:
         """Choose only a reachable, due target; reserve it before sending.
 
         The caller passes the direct-neighbor age in seconds and a fresh control
-        snapshot. Coordinated mode deliberately holds on stale control data.
+        snapshot. Requested and standby targets hold on stale control data;
+        local pollers may continue under the last valid open policy.
         Unusable credentials are excluded by the service.
         """
         if self.active is not None or radio_busy:
             return None
         if self.last_started is not None and monotonic - self.last_started < MIN_GAP:
             return None
-        if coordinated and not 0 <= owners_age <= 900:
-            return None
+        reachable = not coordinated or 0 <= owners_age <= 900
         eligible = {node_key(k) for k, age in neighbors.items() if 0 <= age < MAX_NEIGHBOR_AGE}
         assigned = self.capacity.allocate(
             owners, eligible, owners_age_seconds=owners_age, coordinated=coordinated,
@@ -48,6 +48,7 @@ class Scheduler:
         due = []
         for key in (*self.capacity.local, *assigned):
             if (key not in eligible or key in self.admin_stops or key in unusable
+                or (key in assigned and not reachable)
                 or monotonic < self.backoff_until.get(key, 0)):
                 continue
             entry = owners.get(key, {}) if coordinated else {}
@@ -58,11 +59,15 @@ class Scheduler:
                 continue
             window = max(self.interval, policy.direct_s if coordinated else 3600,
                          policy.node_windows.get(key, 0) if coordinated else 0)
+            if coordinated and owners_age > 21600:
+                window *= 2
             standby = coordinated and bool(entry) and (
                 entry.get("role") == "standby"
                 or (entry.get("role") not in ("polling", "independent") and not entry.get("mine"))
             )
             if standby:
+                if not reachable:
+                    continue
                 since = self.standby_since.setdefault(key, monotonic)
                 rank = entry.get("standby_rank", 1)
                 rank = min(255, max(1, rank)) if type(rank) is int else 1
@@ -76,7 +81,7 @@ class Scheduler:
             interval = min(window, 1200) if retry else window
             if key in self.last and monotonic - self.last[key] < interval:
                 continue
-            if coordinated and entry.get("latest_ts"):
+            if coordinated and reachable and entry.get("latest_ts"):
                 try:
                     last = datetime.fromisoformat(entry["latest_ts"].replace("Z", "+00:00"))
                     if last.tzinfo is None or (utc_now - last).total_seconds() < window:

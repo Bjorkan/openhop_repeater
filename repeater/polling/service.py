@@ -15,6 +15,7 @@ from openhop_core.protocol import polling
 
 from .analyzer import AnalyzerClient, CONTROL_INTERVAL, Policy
 from .capacity import Capacity, node_key
+from .clock import clock_synchronized
 from .exchange import DirectExchange
 from .identity import load_polling_identity
 from .messages import build_claim, build_pollkey, build_reading
@@ -72,6 +73,9 @@ class PollingService:
         wall, mono = time.time(), time.monotonic()
         for key, last in self.safety.last_attempt.items():
             self.scheduler.last[key] = mono - max(0, wall - last)
+        for key, until in self.safety.backoff_until.items():
+            self.scheduler.backoff_until[key] = mono + max(0, until - wall)
+        self.last_status = {k: mono - max(0, wall - last) for k, last in self.safety.last_status.items()}
         if settings.analyzer_url:
             self.client = AnalyzerClient(
                 settings.analyzer_url, self.node_identity.get_public_key().hex()
@@ -132,17 +136,16 @@ class PollingService:
         )
 
     def _can_send(self, packet):
-        if not self._config_valid() or self._radio_busy():
+        if not self._config_valid() or self._radio_busy() or not clock_synchronized():
             return False
         if (self.daemon.config.get("repeater") or {}).get("mode") == "no_tx":
             return False
         if self.client and not self.admin_drill:
-            if time.monotonic() - self.owners_at > 900:
-                return False
             if not self.policy.permits(self.scheduler.active, datetime.now(timezone.utc)):
                 return False
-            if self._session() is None:
-                return False
+            if self.scheduler.active in self.assigned:
+                if time.monotonic() - self.owners_at > 900 or self._session() != self.bound_session or self.bound_session is None:
+                    return False
         if self._multi():
             if self.active_radio not in self._radio_ids():
                 return False
@@ -277,6 +280,9 @@ class PollingService:
             self.phase = "restart_required"
             self.outbox.clear()
             return
+        if not clock_synchronized():
+            self.phase = "waiting_for_clock"
+            return
         mono, now = time.monotonic(), datetime.now(timezone.utc)
         neighbors = self._neighbors()
         if self.client:
@@ -288,6 +294,14 @@ class PollingService:
                         return
                     self.owners, self.policy = owners, policy
                     self.owners_at = time.monotonic()
+                except ValueError as exc:
+                    # Explicit unknown/malformed response is a protocol failure,
+                    # never a reason to continue on a previously open gate.
+                    self.policy = Policy()
+                    self.owners = {}
+                    self.owners_at = -float("inf")
+                    self.outbox.clear()
+                    logger.debug("Polling protocol refresh refused: %s", type(exc).__name__)
                 except Exception as exc:
                     logger.debug("Polling control refresh failed: %s", type(exc).__name__)
             mono = time.monotonic()
@@ -301,18 +315,17 @@ class PollingService:
             self.results = {k: v for k, v in self.results.items() if k in active}
             self.outbox = {k: v for k, v in self.outbox.items() if k in active}
             session = self._session()
-            if session is None or self.policy.reading_format != "telemetry":
+            if self.policy.reading_format != "telemetry":
                 self.bound_session = None
-                self.phase = "waiting_for_mqtt_or_policy"
+                self.phase = "waiting_for_policy"
                 return
-            if not await self._bind(session, now):
-                self.phase = "waiting_for_key_binding"
-                return
-            await self._claim(session, now, mono)
-            await self._flush(session)
-            if self.settings.community and (
-                self.first_claim is None or
-                (self.owners_at <= self.first_claim and mono - self.started_at < 1260)
+            if session is not None and await self._bind(session, now):
+                await self._claim(session, now, mono)
+                await self._flush(session)
+            else:
+                self.bound_session = None
+            if self.settings.community and mono - self.started_at < 1260 and (
+                self.first_claim is None or self.owners_at <= self.first_claim
             ):
                 self.phase = "waiting_for_owners_after_claim"
                 return
@@ -330,6 +343,8 @@ class PollingService:
         self.passwords.prune(held)
         credentials = {}
         unusable = set()
+        if self.client and self.bound_session is None:
+            unusable.update(self.assigned)
         for key in held:
             try:
                 credentials[key] = self.passwords.choose(
@@ -357,6 +372,8 @@ class PollingService:
                     >= 21600 else polling.TELEMETRY)
             if kind == polling.STATUS:
                 self.last_status[chosen] = mono
+                self.safety.last_status[chosen] = int(time.time())
+                self.safety.save()
             result = await self.exchange.run(
                 bytes.fromhex(chosen), login_timestamp=self.safety.timestamp(),
                 kind=kind, include_gps=self.settings.include_gps,
@@ -376,6 +393,9 @@ class PollingService:
                 self.admin_drill = True
                 try:
                     removed = await self.exchange.revoke_admin(bytes.fromhex(chosen))
+                    if removed:
+                        self.safety.mark_admin_verified(chosen)
+                    state["admin_removed"] = removed
                     logger.warning("Polling admin stop %s; self-removal verified=%s",
                                    chosen[:8], removed)
                 finally:
@@ -396,6 +416,10 @@ class PollingService:
             self.active_radio = None
             self.scheduler.finish(admin=chosen in self.safety.admin_stops,
                                   result=result, monotonic=time.monotonic())
+            if chosen in self.scheduler.backoff_until:
+                remaining = max(0, self.scheduler.backoff_until[chosen] - time.monotonic())
+                self.safety.backoff_until[chosen] = int(time.time() + remaining)
+                self.safety.save()
             self.phase = "scheduled"
 
     async def process_response_packet(self, packet):
@@ -438,6 +462,8 @@ class PollingService:
             ),
             "active": self.scheduler.active,
             "active_radio": self.active_radio,
+            "admin_stops": sorted(self.safety.admin_stops) if self.safety else [],
+            "admin_removed": sorted(self.safety.admin_verified) if self.safety else [],
             "poll_key": self.poll_identity.get_public_key().hex() if self.poll_identity else None,
             # Do not expose raw LPP, coordinates or secrets through MQTT status.
             "results": {

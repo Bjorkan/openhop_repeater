@@ -37,11 +37,9 @@ def open_envelope(observer, target, envelope):
         raise ValueError("invalid password authentication")
     raw = AES.new(key[:16], AES.MODE_ECB).decrypt(ct)
     password, sep, padding = raw.partition(b"\x00")
-    if not sep or not 1 <= len(password) <= 15 or any(padding) or any(
-        not 0x21 <= v <= 0x7e for v in password
-    ):
+    if not sep or not 1 <= len(password) <= 15 or any(padding):
         raise ValueError("invalid password plaintext")
-    return password.decode("ascii"), ver
+    return password, ver
 
 
 @dataclass
@@ -60,7 +58,8 @@ class Passwords:
     def choose(self, observer, target, entry, day):
         if "pw" in entry:
             password, version = open_envelope(observer, target, entry["pw"])
-            if self.failed.get(target, {}).get(version, 0) >= 2:
+            versions = self.failed.get(target, {})
+            if versions.get(version, 0) >= 2 or (version not in versions and len(versions) >= 64):
                 raise ValueError("password version is latched")
             return (password,), version
         if target in self.learned:
@@ -74,6 +73,10 @@ class Passwords:
             self.learned.pop(target, None)
         elif version is not None:
             versions = self.failed.setdefault(target, {})
+            if version not in versions and len(versions) >= 64:
+                # Refuse further versions rather than forget a previously latched one.
+                versions[version] = 2
+                return
             if result.state == "login_failed":
                 versions[version] = min(2, versions.get(version, 0) + 1)
             else:

@@ -28,8 +28,8 @@ keywords = ["mesh", "networking", "lora", "repeater", "daemon", "iot"]
 
 
 dependencies = [
-    "openhop_core[hardware] @ git+https://github.com/Bjorkan/openhop_core.git@639c4fbcc29b36f368bf38b016c8a7a6b6723911 ; sys_platform == 'linux'",
-    "openhop_core @ git+https://github.com/Bjorkan/openhop_core.git@639c4fbcc29b36f368bf38b016c8a7a6b6723911 ; sys_platform != 'linux'",
+    "openhop_core[hardware] @ git+https://github.com/Bjorkan/openhop_core.git@29a73b06bd24d533063a3279272e4e0654994349 ; sys_platform == 'linux'",
+    "openhop_core @ git+https://github.com/Bjorkan/openhop_core.git@29a73b06bd24d533063a3279272e4e0654994349 ; sys_platform != 'linux'",
     "pyyaml>=6.0.0",
     "cherrypy>=18.0.0",
     "paho-mqtt>=1.6.0",
@@ -52,7 +52,7 @@ mcp = [
 # already-running older WebUI/helper performing its first upgrade. Deliver MCP
 # prerequisites there too; the base package and Docker INSTALL_MCP=0 stay SDK-free.
 hardware = [
-    "openhop_core[hardware] @ git+https://github.com/Bjorkan/openhop_core.git@639c4fbcc29b36f368bf38b016c8a7a6b6723911",
+    "openhop_core[hardware] @ git+https://github.com/Bjorkan/openhop_core.git@29a73b06bd24d533063a3279272e4e0654994349",
     "mcp==2.3.0",
     "uvicorn==0.54.0",
 ]

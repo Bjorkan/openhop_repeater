@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 import time
+import stat
 from pathlib import Path
 
 from .capacity import node_key
@@ -17,8 +18,12 @@ class SafetyState:
         self.admin_stops = set()
         self.recent = {}
         self.last_attempt = {}
-        if self.path.exists():
-            if self.path.is_symlink() or self.path.stat().st_mode & 0o077:
+        self.last_status = {}
+        self.backoff_until = {}
+        self.admin_verified = set()
+        if self.path.exists() or self.path.is_symlink():
+            info = self.path.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077 or info.st_size > 2_000_000:
                 raise ValueError("polling safety state must be private")
             data = json.loads(self.path.read_text())
             if data["version"] != 1:
@@ -33,6 +38,9 @@ class SafetyState:
             self.last_attempt = {
                 node_key(k): self._epoch(v) for k, v in data["last_attempt"].items()
             }
+            self.last_status = {node_key(k): self._epoch(v) for k, v in data.get("last_status", {}).items()}
+            self.backoff_until = {node_key(k): self._epoch(v) for k, v in data.get("backoff_until", {}).items()}
+            self.admin_verified = {node_key(k) for k in data.get("admin_verified", [])} & self.admin_stops
 
     @staticmethod
     def _tags(values):
@@ -62,6 +70,9 @@ class SafetyState:
                     "admin_stops": sorted(self.admin_stops),
                     "recent": self.recent,
                     "last_attempt": self.last_attempt,
+                    "last_status": self.last_status,
+                    "backoff_until": self.backoff_until,
+                    "admin_verified": sorted(self.admin_verified),
                 }, handle)
                 handle.flush()
                 os.fsync(handle.fileno())
@@ -98,4 +109,13 @@ class SafetyState:
 
     def stop_admin(self, target):
         self.admin_stops.add(node_key(target))
+        self.save()
+
+
+
+    def mark_admin_verified(self, target):
+        key = node_key(target)
+        if key not in self.admin_stops:
+            raise ValueError("target is not admin-stopped")
+        self.admin_verified.add(key)
         self.save()

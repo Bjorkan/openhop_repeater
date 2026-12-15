@@ -60,11 +60,16 @@ class Policy:
             raise ValueError("native polling requires telemetry v2")
         # No version guessing: the server must explicitly approve this client
         # when it advertises a minimum plugin version.
-        blocked = (
-            body.get("observer_blocked") is True
-            or body.get("version_ok") is False
-            or (bool(body.get("min_plugin_version")) and body.get("version_ok") is not True)
-        )
+        minimum = body.get("min_plugin_version")
+        version_blocked = False
+        if minimum and "version_ok" not in body:
+            try:
+                parts = tuple(int(part) for part in str(minimum).split("."))
+                version_blocked = len(parts) != 3 or parts > (0, 11, 1)
+            except ValueError:
+                version_blocked = True
+        blocked = (body.get("observer_blocked") is True
+                   or body.get("version_ok") is False or version_blocked)
         until = None
         if body.get("paused") is True:
             raw = body.get("paused_until")
