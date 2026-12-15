@@ -5,7 +5,7 @@
     "assets/ChartCard-CnMxPO1e.js": "78e95c376015d14339f8e5020aa28e2829af5fd010fe780b581f24323bc3b96d",
     "assets/Companions-Bvsf3Y_w.js": "cfc7cebe6f3e572766136f592c3eedb7273530f3bff6c79f5da00aff0f518911",
     "assets/Companions-CTuV7ZyL.css": "d2b3984008618376ecf15048464435a3c25ad46c12da0bf093eda52c0d0f0a3a",
-    "assets/Configuration-RM3c1bar.js": "9aa91e356547393d3d7268a5657eba4eb850da12ca2747e01a6c65893f6c9712",
+    "assets/Configuration-DFIQHHJW.js": "94c91be92ecef64136a790c616290d2d4dec139f23604c13ca5ad7b6f8a94f9a",
     "assets/Configuration-pCpmTNs7.css": "c683d9253e864eae76fa8d71ba5c8fd90895fb2b18cd5d2451b963ba50fb034c",
     "assets/ConfirmDialog-DnO9dWme.js": "187036f7edd16ed2ac9f720af1e1e218f6afd69cec4bcb41631d5fc444be0d46",
     "assets/CopyLabel-gQnqzaDA.js": "b5fae92c5e040ae4129776415aea3f101fb11a82cce2a8a075a491389f827f76",
@@ -82,17 +82,17 @@
     "assets/useNeighborLocale-BRShuICE.js": "4384e50bd8f9972664541477c3d4b54dd8da1e2bedf48843371444b68a190e0c",
     "assets/useScreenMessages-BT-FpWXI.js": "36dca4f8eca4bd6469cc92d4df5f99a86d4dd32331ae7c07223f388def505e42",
     "favicon.ico": "9f5d28377086cc6e7a5d51ca462f5aaa3dfc9ed95d2af2f57279b6f2da6be78f",
-    "importmap.json": "89326f5c2f87cadce5aed6989a3f05ac3ec0e1512d0b0a74e1b592e221e80079",
-    "index.html": "dbd08b1b695dafa17980f3436bb85878900c55daef535d16c934a9424b4dcde7"
+    "importmap.json": "f698720769b05fbaf79ca23a1b6a56b95b17173e0927ef68005b6079474c5dae",
+    "index.html": "d8b4fdb622aa6191974e6db78d54a04fb01bb1f3ab0b0fb00270187ddda3986c"
   },
   "schema_version": 2,
   "source": {
     "commit": "b5f0e322e69240878db57352bdaac9fe011f30c3",
     "overlay": {
-      "commit": "6c22fb45ceaec03d34fdb94dcf7381e6ffd9464e",
+      "commit": "5ef283a4673c3b9d7e65288fd2d7fbd6d0cbab13",
       "files": {
         "scripts/apply_native_polling_ui.py": "a452420634717cb208fd493b53b902eb0c4b277ba17beeb3c2b197e8e3c5513f",
-        "ui-overlay/NativePollingSettings.vue": "3dd33d50b942591dac228fbe4d5e85590c176e9c219ca5c6027b2c87f8ab3964"
+        "ui-overlay/NativePollingSettings.vue": "6ab0e0b7664fa3edb8ef78787ea04f508d13ba89b9258a116eb7292be870c4b6"
       },
       "repository": "https://github.com/Bjorkan/openhop_repeater"
     },
