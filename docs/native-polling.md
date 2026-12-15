@@ -13,11 +13,15 @@ with local targets reserved before optional analyzer-requested targets.
   Only polling, telemetry and pollkey leaves are accepted; QoS 1, retain only
   pollkey. The caller must handle PUBACK, reconnect generations and binding order.
 
+- `messages.py` builds signed v2 claims and readings, plus the doubly signed
+  v1 polling-key binding. It does not publish or manage keys. Readings must
+  already have had GPS and any other sensitive data removed before signing.
+
 Next integration steps: persist the local device polling identity separately;
 implement authenticated direct guest exchanges using the Core fork's codecs;
 schedule against the existing dispatcher and neighbor discovery; implement
-HTTPS owners/policy with the opt-in and password envelope; sign claims,
-readings and pollkey exactly as specified; add config validation, lifecycle
+HTTPS owners/policy with the opt-in and password envelope; wire the signed
+message builders into the service and verify against firmware vectors; add config validation, lifecycle
 and UI. Default off, never upload the device private key or flood requests.
 Use the firmware verifier and mixed-node radio tests before enabling.
 
