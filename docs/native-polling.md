@@ -17,12 +17,22 @@ with local targets reserved before optional analyzer-requested targets.
   v1 polling-key binding. It does not publish or manage keys. Readings must
   already have had GPS and any other sensitive data removed before signing.
 
-Next integration steps: persist the local device polling identity separately;
-implement authenticated direct guest exchanges using the Core fork's codecs;
-schedule against the existing dispatcher and neighbor discovery; implement
-HTTPS owners/policy with the opt-in and password envelope; wire the signed
-message builders into the service and verify against firmware vectors; add config validation, lifecycle
-and UI. Default off, never upload the device private key or flood requests.
-Use the firmware verifier and mixed-node radio tests before enabling.
+- A private, atomically-created device identity, bounded HTTPS owners/policy
+  client and conservative scheduler now exist. Coordinated polling requires
+  a fresh owners snapshot and telemetry v2. Standby and encrypted password
+  envelopes are held, not executed.
+- DirectExchange implements a single authenticated zero-hop guest exchange
+  through an injected radio interface, with cancellation cleanup and an
+  immediate stop on an admin answer. It is not wired into the live daemon.
 
-The Repeater branch does not yet depend on the fork of Core at runtime.
+Next integration steps: hook the exchange into the dispatcher response path
+and share an airtime/discovery gate; persist admin stops and request tag state;
+implement the admin-removal drill, standby and password envelopes; wire the
+scheduler, control-plane refresh, binding order and outbox into a daemon
+service; add config validation, lifecycle, UI and interoperability tests.
+
+The Repeater branch's existing package dependency still points to upstream
+Core dev. For development, install the Core fork feature/native-polling into
+the test environment explicitly before importing the exchange module. Do
+not enable automatic transmissions until the safety and compatibility tests
+have passed. No private device polling key is sent to any analyzer.
