@@ -26,7 +26,9 @@ mqtt_brokers:
     include_gps: false
 ```
 
-With both broker and URL unset, polling is standalone. For Beacon coordination,
+With both broker and URL unset, polling is standalone. Leaving the URL and
+broker configured but disabling community uses the analyzer policy only, with
+no assignments or claims. Clear both fields to remove coordinator access. For Beacon coordination,
 select an existing enabled MC2MQTT connection (letsmesh, waev or meshcoretomqtt,
 default topic prefix), enter the HTTPS analyzer URL, and enable community.
 The UI opts the selected connection into polling. Separately enable

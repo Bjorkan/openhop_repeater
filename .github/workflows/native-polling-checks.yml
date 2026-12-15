@@ -14,15 +14,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - uses: actions/checkout@v5
-        with:
-          repository: agessaman/MeshCore
-          ref: 08a9300b473a6dde0b5fe4af02beb000a9edc691
-          path: reference-meshcore
-          persist-credentials: false
+      - name: Fetch and verify pinned firmware reference
+        run: |
+          curl --fail --silent --show-error --location --retry 3 https://raw.githubusercontent.com/agessaman/MeshCore/08a9300b473a6dde0b5fe4af02beb000a9edc691/scripts/verify_poll_claim.py -o "$RUNNER_TEMP/verify_poll_claim.py"
+          test "$(git hash-object "$RUNNER_TEMP/verify_poll_claim.py")" = abf1ac8b915d2d97955004eebacca6da3c135932
       - name: Install test dependencies
         run: python -m pip install -e '.[dev,mcp]' cryptography
       - name: Run full repeater suite and reference verifier
         env:
-          POLLING_REFERENCE_VERIFIER: ${{ github.workspace }}/reference-meshcore/scripts/verify_poll_claim.py
+          POLLING_REFERENCE_VERIFIER: ${{ runner.temp }}/verify_poll_claim.py
         run: python -m pytest -q tests --tb=short

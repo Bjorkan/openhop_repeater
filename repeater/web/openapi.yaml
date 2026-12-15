@@ -4564,7 +4564,7 @@ paths:
                     properties:
                       settings:
                         $ref: '#/components/schemas/NativePollingSettings'
-                      candidates:
+                      neighbors:
                         type: array
                         items:
                           type: object
