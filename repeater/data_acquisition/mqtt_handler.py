@@ -220,6 +220,7 @@ class _BrokerConnection:
         self._on_disconnect_callback = on_disconnect_callback
         self._connect_time = None
         self._running = False
+        self.polling_generation = 0
         self._reconnect_attempts = 0
         self._reconnect_timer = None
         self._max_reconnect_delay = 300  # 5 minutes max
@@ -371,6 +372,7 @@ class _BrokerConnection:
         rc_value = int(getattr(rc, "value", rc)) if rc is not None else -1
         if rc_value == 0:
             logger.debug(f"Connected to {self.broker['name']}")
+            self.polling_generation += 1
             self._running = True
             self._reconnect_attempts = 0  # Reset counter on success
             # Successful connect can race with a previously scheduled timer; cancel it.
@@ -1246,7 +1248,20 @@ class MeshCoreToMqttPusher:
 
         return results
 
-    def publish_polling(self, broker_name: str, subtopic: str, payload: dict):
+    def polling_session(self, broker_name):
+        """Identity of the selected connected MC2MQTT session, or None."""
+        with self._lock:
+            matches = [
+                conn for conn in self.connections
+                if conn.broker["name"] == broker_name and conn.enabled
+                and conn.polling_enabled and conn.format != "mqtt" and conn.is_connected()
+            ]
+            if len(matches) != 1:
+                return None
+            conn = matches[0]
+            return (conn, conn.polling_generation)
+
+    def publish_polling(self, broker_name: str, subtopic: str, payload: dict, *, session=None):
         """Queue a polling message on exactly one opted-in existing connection.
 
         Return Paho's publish result (not a PUBACK), or None on rejection.
@@ -1263,7 +1278,10 @@ class MeshCoreToMqttPusher:
             ]
             if len(matches) != 1:
                 return None
-            result = matches[0].publish(
+            conn = matches[0]
+            if session is not None and (conn, conn.polling_generation) != session:
+                return None
+            result = conn.publish(
                 subtopic, message, retain=subtopic == "pollkey", qos=1
             )
             if getattr(result, "rc", None) != mqtt.MQTT_ERR_SUCCESS:

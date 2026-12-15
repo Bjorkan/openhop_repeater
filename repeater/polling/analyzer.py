@@ -7,7 +7,7 @@ Unknown formats and malformed policy responses fail closed.
 import asyncio
 import json
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -121,7 +121,7 @@ class AnalyzerClient:
     def _get(self, endpoint):
         query = urlencode({
             "observer": self.observer,
-            "plugin_version": "0.1.0",
+            "plugin_version": "0.11.1",
             "client": "openhop.native_polling",
             "client_version": "0.1.0",
         })
