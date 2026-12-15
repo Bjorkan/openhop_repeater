@@ -1,0 +1,360 @@
+"""Native polling service using the repeater's existing MQTT and radio paths.
+
+Experimental TX is disabled unless explicitly enabled. Settings are restart
+scoped; an in-process change stops the old service instead of using stale
+credentials, targets or coordinator state.
+"""
+
+import asyncio
+import logging
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+from openhop_core.protocol import polling
+
+from .analyzer import AnalyzerClient, CONTROL_INTERVAL, Policy
+from .capacity import Capacity, node_key
+from .exchange import DirectExchange
+from .identity import load_polling_identity
+from .messages import build_claim, build_pollkey, build_reading
+from .scheduler import Scheduler
+from .settings import Settings
+from .state import SafetyState
+
+logger = logging.getLogger(__name__)
+
+
+class PollingService:
+    def __init__(self, daemon, settings: Settings, storage_dir: Path):
+        self.daemon = daemon
+        self.settings = settings
+        self.node_identity = daemon.local_identity
+        self.origin = daemon.config["repeater"]["node_name"]
+        self.poll_identity = None
+        self.safety = None
+        self.exchange = None
+        self.scheduler = Scheduler(settings.capacity, settings.interval_minutes * 60)
+        self.client = None
+        self.policy = Policy()
+        self.owners = {}
+        self.owners_at = -float("inf")
+        self.control_attempt = -float("inf")
+        self.first_claim = None
+        self.claim_attempt = -float("inf")
+        self.claim_signature = None
+        self.bound_session = None
+        self.assigned = ()
+        self.results = {}
+        self.outbox = {}
+        self.last_status = {}
+        self.task = None
+        self.stopped = False
+        self.phase = "experimental_tx_disabled"
+        self.admin_drill = False
+        self.started_at = time.monotonic()
+        if not settings.experimental_tx:
+            return
+        if len(daemon.config.get("radios") or []) > 1:
+            raise ValueError("native polling requires one radio in this version")
+        directory = Path(storage_dir) / "polling"
+        self.poll_identity = load_polling_identity(directory / "device.key", self._prefixes())
+        self.safety = SafetyState(directory / "state.json")
+        self.scheduler.admin_stops.update(self.safety.admin_stops)
+        # Carry cooldown across reboot rather than sending all targets at boot.
+        wall, mono = time.time(), time.monotonic()
+        for key, last in self.safety.last_attempt.items():
+            self.scheduler.last[key] = mono - max(0, wall - last)
+        if settings.analyzer_url:
+            self.client = AnalyzerClient(
+                settings.analyzer_url, self.node_identity.get_public_key().hex()
+            )
+        self.exchange = DirectExchange(
+            self.poll_identity, daemon.router.inject_packet,
+            can_send=self._can_send, safety_state=self.safety,
+        )
+        self.phase = "starting"
+
+    def _prefixes(self):
+        manager = self.daemon.identity_manager
+        return {entry[0].get_public_key()[0] for entry in manager.named_identities.values()}
+
+    @property
+    def busy(self):
+        return self.scheduler.active is not None
+
+    def _config_valid(self):
+        try:
+            return (
+                not self.stopped
+                and Settings.parse(self.daemon.config) == self.settings
+                and self.daemon.local_identity is self.node_identity
+                and self.poll_identity.get_public_key()[0] not in self._prefixes()
+                and len(self.daemon.config.get("radios") or []) <= 1
+                and not self.safety.failed
+            )
+        except (ValueError, AttributeError, TypeError):
+            return False
+
+    def _radio_busy(self):
+        neighbors = self.daemon.neighbors_publisher
+        scope = self.daemon.neighbor_scope_helper
+        discovery = self.daemon.discovery_helper
+        return bool(
+            (neighbors and (neighbors._active or neighbors._queries_in_flight))
+            or (scope and scope.active)
+            or (discovery and getattr(discovery, "session_active", False))
+        )
+
+    def _can_send(self, packet):
+        if not self._config_valid() or self._radio_busy():
+            return False
+        if (self.daemon.config.get("repeater") or {}).get("mode") == "no_tx":
+            return False
+        if self.client and not self.admin_drill:
+            if time.monotonic() - self.owners_at > 900:
+                return False
+            if not self.policy.permits(self.scheduler.active, datetime.now(timezone.utc)):
+                return False
+            if self._session() is None:
+                return False
+        manager = getattr(self.daemon.repeater_handler, "airtime_mgr", None)
+        if manager is None:
+            return False
+        can_tx, _ = manager.can_transmit(manager.calculate_airtime(packet.get_raw_length()))
+        return bool(can_tx)
+
+    def _storage(self):
+        return getattr(self.daemon.repeater_handler, "storage", None)
+
+    def _neighbors(self):
+        storage = self._storage()
+        if storage is None:
+            return {}
+        now = time.time()
+        result = {}
+        for raw, info in (storage.get_neighbors() or {}).items():
+            if not info.get("is_repeater") or not info.get("zero_hop"):
+                continue
+            try:
+                key = node_key(raw)
+                age = now - float(info.get("last_seen", 0))
+            except (TypeError, ValueError):
+                continue
+            if 0 <= age < 86400 and key != self.node_identity.get_public_key().hex():
+                result[key] = age
+        return result
+
+    def _mqtt(self):
+        return getattr(self._storage(), "mqtt_handler", None)
+
+    def _session(self):
+        mqtt = self._mqtt()
+        return mqtt.polling_session(self.settings.broker) if mqtt else None
+
+    async def _publish(self, leaf, message, session):
+        mqtt = self._mqtt()
+        if not mqtt or not self._config_valid() or mqtt.polling_session(self.settings.broker) != session:
+            return False
+        receipt = mqtt.publish_polling(self.settings.broker, leaf, message, session=session)
+        if receipt is None:
+            return False
+        try:
+            await asyncio.to_thread(receipt.wait_for_publish, timeout=5)
+            return receipt.is_published() and self._session() == session
+        except (RuntimeError, ValueError):
+            return False
+
+    async def _bind(self, session, now):
+        if self.bound_session == session:
+            return True
+        self.bound_session = None
+        message = build_pollkey(self.node_identity, self.poll_identity, origin=self.origin,
+                                timestamp=now)
+        if await self._publish("pollkey", message, session):
+            self.bound_session = session
+            return True
+        return False
+
+    async def _claim(self, session, now, mono):
+        if not self.settings.community:
+            return
+        open_gate = not self.policy.blocked and self.policy.permits("", now)
+        cap = self.settings.capacity if open_gate else Capacity(max_slots=self.settings.capacity.max_slots)
+        assigned = self.assigned if open_gate else ()
+        states = {
+            k: dict(self.results.get(k, {}))
+            for k in (*cap.local, *assigned)
+        }
+        for key in states:
+            if key in self.safety.admin_stops:
+                states[key]["state"] = "admin_stop"
+        message = build_claim(
+            self.node_identity, self.poll_identity, origin=self.origin,
+            timestamp=now, analyzer_host=self.client.host,
+            capacity=cap, assigned=assigned, community=open_gate,
+            interval_minutes=self.settings.interval_minutes, target_states=states,
+        )
+        shape = (session, open_gate, tuple(
+            (n["node_id"], n["requested"], n["state"] in ("admin_stop", "login_failed"))
+            for n in message["nodes"]
+        ), message["request_slots"])
+        if mono - self.claim_attempt < 60 or (
+            shape == self.claim_signature and mono - self.claim_attempt < 1800
+        ):
+            return
+        self.claim_attempt = mono
+        if await self._publish("polling", message, session):
+            self.claim_signature = shape
+            if self.first_claim is None and open_gate:
+                self.first_claim = mono
+
+    async def _flush(self, session):
+        active = set(self.settings.capacity.local) | set(self.assigned)
+        now = datetime.now(timezone.utc)
+        for key, (kind, result, requested) in list(self.outbox.items()):
+            if (key not in active or key in self.safety.admin_stops
+                or not self.policy.permits(key, now)
+                or (now - result.sampled_at).total_seconds() > 3600):
+                self.outbox.pop(key, None)
+                continue
+            message = build_reading(
+                self.node_identity, self.poll_identity, origin=self.origin,
+                timestamp=now, sampled_at=result.sampled_at, target=key,
+                method="status" if kind == polling.STATUS else "telemetry",
+                requested=requested, measurement=result.measurement,
+                access=result.access, key="own",
+            )
+            if not await self._publish("telemetry", message, session):
+                break
+            self.outbox.pop(key, None)
+
+    async def tick(self):
+        if not self._config_valid():
+            self.phase = "restart_required"
+            self.outbox.clear()
+            return
+        mono, now = time.monotonic(), datetime.now(timezone.utc)
+        neighbors = self._neighbors()
+        if self.client:
+            if mono - self.control_attempt >= CONTROL_INTERVAL:
+                self.control_attempt = mono
+                try:
+                    owners, policy = await self.client.refresh()
+                    if not self._config_valid():
+                        return
+                    self.owners, self.policy = owners, policy
+                    self.owners_at = time.monotonic()
+                except Exception as exc:
+                    logger.debug("Polling control refresh failed: %s", type(exc).__name__)
+            mono = time.monotonic()
+            age = mono - self.owners_at
+            self.assigned = self.settings.capacity.allocate(
+                self.owners, neighbors, owners_age_seconds=age,
+                coordinated=self.settings.community and not self.policy.blocked,
+            )
+            session = self._session()
+            if session is None or self.policy.reading_format != "telemetry":
+                self.bound_session = None
+                self.phase = "waiting_for_mqtt_or_policy"
+                return
+            if not await self._bind(session, now):
+                self.phase = "waiting_for_key_binding"
+                return
+            await self._claim(session, now, mono)
+            await self._flush(session)
+            if self.settings.community and (
+                self.first_claim is None or
+                (self.owners_at <= self.first_claim and mono - self.started_at < 1260)
+            ):
+                self.phase = "waiting_for_owners_after_claim"
+                return
+        else:
+            age = 0
+            self.assigned = ()
+        # Five-minute boot hold, including standalone mode.
+        if mono - self.started_at < 300:
+            self.phase = "startup_hold"
+            return
+        chosen = self.scheduler.choose(
+            monotonic=mono, utc_now=now, neighbors=neighbors,
+            owners=self.owners if self.settings.community else {}, owners_age=age,
+            policy=self.policy, coordinated=self.client is not None,
+            radio_busy=self._radio_busy(),
+        )
+        if chosen is None:
+            self.phase = "scheduled"
+            return
+        self.phase = "polling"
+        result = None
+        try:
+            self.safety.mark_attempt(chosen)
+            kind = (polling.STATUS if mono - self.last_status.get(chosen, -float("inf"))
+                    >= 21600 else polling.TELEMETRY)
+            if kind == polling.STATUS:
+                self.last_status[chosen] = mono
+            result = await self.exchange.run(
+                bytes.fromhex(chosen), login_timestamp=self.safety.timestamp(),
+                kind=kind, include_gps=self.settings.include_gps,
+            )
+            previous = self.results.get(chosen, {})
+            misses = 0 if result.state == "ok" else min(255, previous.get("misses", 0) + 1)
+            state = {"state": result.state, "misses": misses}
+            if result.access:
+                state["access"] = result.access
+            if result.state == "admin_stop":
+                self.admin_drill = True
+                try:
+                    removed = await self.exchange.revoke_admin(bytes.fromhex(chosen))
+                    logger.warning("Polling admin stop %s; self-removal verified=%s",
+                                   chosen[:8], removed)
+                finally:
+                    self.admin_drill = False
+            if result.measurement:
+                state["measurement"] = result.measurement
+                state["sampled_at"] = result.sampled_at.isoformat()
+                if self.client and self._config_valid():
+                    self.outbox[chosen] = (kind, result, chosen in self.assigned)
+            self.results[chosen] = state
+        finally:
+            self.scheduler.finish(admin=chosen in self.safety.admin_stops)
+            self.phase = "scheduled"
+
+    async def process_response_packet(self, packet):
+        return await self.exchange.process_response_packet(packet) if self.exchange else False
+
+    async def _loop(self):
+        while not self.stopped:
+            try:
+                await self.tick()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self.phase = "error"
+                logger.warning("Native polling tick failed: %s", type(exc).__name__)
+            await asyncio.sleep(10)
+
+    def start(self):
+        if self.exchange is not None and self.task is None:
+            self.task = asyncio.create_task(self._loop(), name="native-polling")
+
+    async def stop(self):
+        self.stopped = True
+        if self.task:
+            self.task.cancel()
+            await asyncio.gather(self.task, return_exceptions=True)
+            self.task = None
+        self.outbox.clear()
+
+    def status(self):
+        return {
+            "phase": self.phase, "enabled": self.settings.enabled,
+            "experimental_tx": self.settings.experimental_tx,
+            "local_targets": list(self.settings.capacity.local),
+            "assigned_targets": list(self.assigned),
+            "max_slots": self.settings.capacity.max_slots,
+            "request_slots": self.settings.capacity.free_slots(self.assigned),
+            "active": self.scheduler.active,
+            "poll_key": self.poll_identity.get_public_key().hex() if self.poll_identity else None,
+            "results": self.results,
+        }
