@@ -754,7 +754,21 @@ class PacketRouter:
         # payload dispatch. Only TRACE, high-bit CONTROL, and early ACK handling
         # have special behavior at an intermediate hop.
         direct_intermediate = _is_direct_intermediate_hop(packet)
-        if direct_intermediate:
+        polling_consumed = False
+        service = getattr(self.daemon, "polling_service", None)
+        if (
+            service is not None and not direct_intermediate
+            and not getattr(packet, "_injected_for_tx", False)
+            and payload_type in (PathHandler.payload_type(), LoginResponseHandler.payload_type())
+        ):
+            try:
+                polling_consumed = await service.process_response_packet(packet) is True
+            except Exception as exc:
+                logger.debug("Polling response matching failed: %s", type(exc).__name__)
+        if polling_consumed:
+            packet.mark_do_not_retransmit()
+            consume_local()
+        elif direct_intermediate:
             if payload_type == TraceHandler.payload_type():
                 processed_by_injection = True
                 if not getattr(packet, "_injected_for_tx", False) and self.daemon.trace_helper:

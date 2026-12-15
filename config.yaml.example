@@ -850,6 +850,23 @@ mqtt_brokers:
   #
   # `discover.scopes` over the mesh CLI runs one cycle immediately.
 
+  # Experimental native polling (restart required; off by default).
+  # Local public keys reserve seats first. Analyzer assignments use spare seats.
+  # Without analyzer_url/broker this is a standalone local poller.
+  # The device key and admin stops live privately in storage_dir/polling/.
+  # Do not enable experimental_tx on production radios until tested.
+  # polling:
+  #   enabled: false
+  #   experimental_tx: false
+  #   max_targets: 8
+  #   interval_minutes: 60
+  #   targets: []                  # full 64-character repeater public keys
+  #   community: false
+  #   offer_unused_slots: false
+  #   analyzer_url: ""             # HTTPS only, e.g. https://beacon.example.org
+  #   broker: ""                   # existing MQTT broker name, polling: true
+  #   include_gps: false
+
   # Below is the broker object schema:
   # enabled: true|false # Enable this specific mqtt broker
   # name: "" # Internal name for this broker
@@ -865,6 +882,7 @@ mqtt_brokers:
   #   letsmesh, waev - MC2MQTT family flavors (same topic structure, network-specific identity)
   #   mqtt           - legacy openhop-repeater local-broker convention (custom topic, singular 'packet')
   # retain_status: true|false # Sets MQTT "retain" on status messages so they remain on the broker when disconnected. Also enforces a QOS of 1 (guaranteed delivery)
+  # polling: true|false # Opt in to native polling topics on this connection
   # neighbors: true|false # Publish the periodic neighbours table to this broker's "neighbors" topic (default false). Only enable for brokers that expect the topic - some reject unknown topics and close the connection.
   # tls:
   #   enabled: true|false # Enable TLS. If the endpoint's certificate is self-signed, the Root CA should be added to the OS's certificate store. 

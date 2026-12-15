@@ -167,6 +167,7 @@ class NeighborsPublisher:
         self._manual_task: Optional[asyncio.Task] = None
         self._running = False
         self._active = False
+        self.polling_busy = lambda: False
         # Single-neighbour queries running outside a cycle. A cycle must not start
         # on top of one: it would reach the sweep and find the helper's lock held,
         # which raises and costs the whole cycle (including its discovery
@@ -334,6 +335,8 @@ class NeighborsPublisher:
         query per neighbour), so an untracked task would keep transmitting while
         the daemon tears down. Returns False when a cycle is already running.
         """
+        if self.polling_busy():
+            return False
         if self._active or (self._manual_task is not None and not self._manual_task.done()):
             return False
         if self._queries_in_flight:
@@ -471,6 +474,8 @@ class NeighborsPublisher:
         if self._next_publish_at is not None and now < self._next_publish_at:
             return
 
+        if self.polling_busy():
+            return
         if self._queries_in_flight:
             # Deferred, not rescheduled: the next tick is 30 s away and a single
             # query is far shorter than that, so the cycle simply runs then.
@@ -495,6 +500,8 @@ class NeighborsPublisher:
     # ------------------------------------------------------------------
     async def run_cycle(self, trigger: str = "manual") -> dict:
         """Run one full discovery + scopes + publish cycle."""
+        if self.polling_busy():
+            return {"success": False, "error": "native polling is active"}
         if self._active:
             return {"success": False, "error": "neighbors cycle already active"}
 
@@ -627,6 +634,8 @@ class NeighborsPublisher:
             raise ValueError("Cannot query this repeater's own scopes")
         if not self.scope_helper:
             raise RuntimeError("Scope helper not available")
+        if self.polling_busy():
+            raise RuntimeError("Native polling is active - try again later")
 
         if self._active:
             # A cycle owns the helper for its whole run, including the discovery

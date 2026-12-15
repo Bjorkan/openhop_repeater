@@ -1,37 +1,56 @@
-# Native polling development
+# Native polling (experimental)
 
-This branch is the first implementation slice, not an enabled poller yet.
-No automatic transmissions or HTTP requests are made. The goal is the shared
-observer-firmware polling protocol (POLLING_PROTOCOL.md sections 3, 6 and 7)
-with local targets reserved before optional analyzer-requested targets.
+This branch integrates a single-radio native poller into the daemon and the
+existing MQTT client. It is not production-ready or tested on live radios.
+Both the master switch and experimental TX must explicitly be enabled; with
+defaults, no polling task, key generation, HTTPS or radio TX occurs.
 
-- `Capacity` implements local-first allocation; the offered count is zero unless
-  explicitly enabled. Requested targets are removed when owners is older than
-  1800 seconds, coordination stops, or local targets take their places.
-- A broker entry with `polling: true` permits the new selective MQTT publishing
-  method on the existing authenticated connection. No second client is created.
-  Only polling, telemetry and pollkey leaves are accepted; QoS 1, retain only
-  pollkey. The caller must handle PUBACK, reconnect generations and binding order.
+## Configuration (restart required)
 
-- `messages.py` builds signed v2 claims and readings, plus the doubly signed
-  v1 polling-key binding. It does not publish or manage keys. Readings must
-  already have had GPS and any other sensitive data removed before signing.
+```yaml
+mqtt_brokers:
+  polling:
+    enabled: false
+    experimental_tx: false
+    max_targets: 8
+    interval_minutes: 60
+    targets: [] # full public keys; local seats are never displaced
+    community: false
+    offer_unused_slots: false
+    analyzer_url: ""
+    broker: ""
+    include_gps: false
+```
 
-- A private, atomically-created device identity, bounded HTTPS owners/policy
-  client and conservative scheduler now exist. Coordinated polling requires
-  a fresh owners snapshot and telemetry v2. Standby and encrypted password
-  envelopes are held, not executed.
-- DirectExchange implements a single authenticated zero-hop guest exchange
-  through an injected radio interface, with cancellation cleanup and an
-  immediate stop on an admin answer. It is not wired into the live daemon.
+For coordinated polling, specify the name of an existing enabled MC2MQTT
+broker with `polling: true`, an HTTPS analyzer URL, and `community: true`.
+Opt into `offer_unused_slots` separately. Requested seats are in RAM only.
+With both broker and URL unset, polling is standalone. The status/last result
+is available from the daemon service, not yet exposed in the web UI.
 
-Next integration steps: hook the exchange into the dispatcher response path
-and share an airtime/discovery gate; persist admin stops and request tag state;
-implement the admin-removal drill, standby and password envelopes; wire the
-scheduler, control-plane refresh, binding order and outbox into a daemon
-service; add config validation, lifecycle, UI and interoperability tests.
+The service uses the existing packet injector, router and airtime manager,
+avoids simultaneous periodic neighbor sweeps, and does not send flooded
+requests. The device key, timestamps, recent request tags, attempts and
+admin stops are persisted under the storage directory. A received admin
+login persists a stop before any further operation; only self-revocation
+of the dedicated key is attempted, with blank-login verification. A stop
+is never cleared automatically.
 
-This feature branch pins the Core fork to the matching implementation commit
-in pyproject.toml. Revisit that pin before any eventual upstream integration.
-Do not enable automatic transmissions until the safety and compatibility
-tests have passed. No private device polling key is sent to any analyzer.
+In coordinated mode only telemetry v2 is supported. The service waits for
+a polling-key binding PUBACK on the selected existing MQTT connection
+before sending claims or readings. Claims are signed and rate limited.
+An in-memory latest-reading outbox is pruned when a target is lost.
+Settings changes require restart and hold the old service.
+
+## Remaining work
+
+- Run tests against the pinned Core fork and reference verifier.
+- Hardware testing, clock synchronization, replay and admin-drill parity.
+- Standby takeover, full firmware retry/backoff semantics and password
+  envelope support; currently standby and password-envelope targets are held.
+- Full policy/gate parity, multi-radio routing, and live reconfiguration.
+- Web API and UI for selecting local targets and displaying assignments.
+
+The feature branch pins the Core fork to its matching implementation commit.
+Revisit the pin before upstream integration. No private device polling key is
+sent to an analyzer.

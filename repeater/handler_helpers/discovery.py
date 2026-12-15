@@ -168,6 +168,12 @@ class DiscoveryHelper:
         self.control_handler.set_request_callback(self._on_discovery_request)
         logger.debug("Discovery handler initialized")
 
+    @property
+    def session_active(self) -> bool:
+        """Whether a discovery session is currently running."""
+        with self._sessions_lock:
+            return any(s.get("status") == "running" for s in self._sessions.values())
+
     def create_session(
         self,
         *,

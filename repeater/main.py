@@ -126,6 +126,7 @@ class RepeaterDaemon:
         self.discovery_helper = None
         self.neighbor_scope_helper = None
         self.neighbors_publisher = None
+        self.polling_service = None
         self.telemetry_pusher = None
         self.login_helper = None
         self.text_helper = None
@@ -828,6 +829,9 @@ class RepeaterDaemon:
             self.neighbors_publisher.start()
             logger.info("Neighbors publisher initialized")
 
+            # Polling is opt-in and must never prevent ordinary repeating.
+            self._start_native_polling()
+
             # Optional pyMC_Glass integration loop (inform/control plane)
             self.glass_handler = GlassHandler(
                 config=self.config,
@@ -847,6 +851,27 @@ class RepeaterDaemon:
         except Exception as e:
             logger.error(f"Failed to initialize dispatcher: {e}")
             raise
+
+    def _start_native_polling(self):
+        """Initialize restart-scoped polling after the identities and router."""
+        try:
+            from repeater.polling.settings import Settings
+
+            settings = Settings.parse(self.config)
+            if not settings.enabled:
+                return
+            from repeater.polling.service import PollingService
+
+            storage_dir = resolve_storage_dir(
+                self.config, config_path=getattr(self, "config_path", None)
+            )
+            service = PollingService(self, settings, storage_dir)
+            self.polling_service = service
+            self.neighbors_publisher.polling_busy = lambda: service.busy
+            service.start()
+        except Exception as exc:
+            logger.warning("Native polling initialization failed: %s", type(exc).__name__)
+            self.polling_service = None
 
     async def _load_additional_identities(self):
         room_specs = self._room_server_specs
@@ -2235,6 +2260,10 @@ class RepeaterDaemon:
 
         if self.text_helper is not None:
             await self._shutdown_step("room servers", self.text_helper.cleanup())
+
+        # Stop polling before neighbours, storage and radio teardown.
+        if self.polling_service is not None:
+            await self._shutdown_step("native polling", self.polling_service.stop())
 
         # Stop the neighbours publication loop.
         if self.neighbors_publisher:
