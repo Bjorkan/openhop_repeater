@@ -1,0 +1,40 @@
+name: Native polling UI checks
+on:
+  push:
+    branches:
+      - feature/native-polling
+    paths:
+      - ui-overlay/**
+      - scripts/apply_native_polling_ui.py
+      - .github/workflows/native-polling-ui.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          repository: openhop-dev/openHop_RepeaterUI
+          ref: b5f0e322e69240878db57352bdaac9fe011f30c3
+          path: ui-source
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ui-source/package-lock.json
+      - run: python scripts/apply_native_polling_ui.py ui-source
+      - working-directory: ui-source
+        run: npm ci
+      - working-directory: ui-source
+        run: npm run type-check
+      - working-directory: ui-source
+        run: npm run test:unit -- --run
+      - working-directory: ui-source
+        run: npm run build-only -- --outDir ../polling-ui-preview
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-polling-ui-preview
+          path: polling-ui-preview
