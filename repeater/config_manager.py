@@ -1018,6 +1018,14 @@ class ConfigManager:
                         result["error"] = str(exc)
                         result["error_code"] = exc.code
                         return result
+                if "mqtt_brokers" in updates:
+                    from repeater.polling.settings import Settings, validate_broker
+
+                    try:
+                        validate_broker(Settings.parse(candidate), candidate.get("mqtt_brokers") or {})
+                    except (TypeError, ValueError) as exc:
+                        result["error"] = str(exc)
+                        return result
                 result["saved"] = self._persist_config(candidate)
 
                 if not result["saved"]:

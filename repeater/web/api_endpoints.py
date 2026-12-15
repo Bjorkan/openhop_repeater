@@ -3289,6 +3289,50 @@ class APIEndpoints:
 
     @cherrypy.expose
     @cherrypy.tools.json_out()
+    def polling_config(self):
+        """Return saved polling options and candidate direct neighbors (no secrets)."""
+        self._set_cors_headers()
+        mqtt = self.config.get("mqtt_brokers") or {}
+        raw = mqtt.get("polling") or {}
+        settings = {k: raw[k] for k in (
+            "enabled", "experimental_tx", "max_targets", "interval_minutes",
+            "targets", "community", "offer_unused_slots", "analyzer_url",
+            "broker", "include_gps"
+        ) if isinstance(raw, dict) and k in raw}
+        candidates = []
+        try:
+            storage = self._get_storage()
+            now = time.time()
+            for key, info in (storage.get_neighbors() or {}).items():
+                from repeater.polling.capacity import node_key
+
+                if not info.get("is_repeater") or not info.get("zero_hop"):
+                    continue
+                try:
+                    key = node_key(key)
+                    age = now - float(info.get("last_seen", 0))
+                except (ValueError, TypeError):
+                    continue
+                if 0 <= age < 86400:
+                    candidates.append({
+                        "public_key": key, "name": info.get("node_name") or key[:8],
+                        "age_seconds": int(age),
+                    })
+        except Exception as exc:
+            logger.debug("Polling neighbor list unavailable: %s", type(exc).__name__)
+        return self._success({
+            "settings": settings,
+            "neighbors": sorted(candidates, key=lambda n: (n["age_seconds"], n["public_key"])),
+            "brokers": [
+                {"name": b["name"], "enabled": b.get("enabled") is True,
+                 "format": b.get("format"), "polling": b.get("polling") is True}
+                for b in mqtt.get("brokers", [])
+                if isinstance(b, dict) and b.get("name")
+            ],
+        })
+
+    @cherrypy.expose
+    @cherrypy.tools.json_out()
     @cherrypy.tools.json_in()
     def update_mqtt_config(self):
         """Update MQTT Observer configuration.
@@ -3344,6 +3388,21 @@ class APIEndpoints:
                     **neighbors_config_block(self.config),
                     **neighbors_settings,
                 }
+            if "polling" in data:
+                from repeater.polling.settings import Settings
+
+                raw = data["polling"]
+                if not isinstance(raw, dict):
+                    return self._error("polling must be an object")
+                stored = (self.config.get("mqtt_brokers") or {}).get("polling") or {}
+                if not isinstance(stored, dict):
+                    stored = {}
+                candidate = {**stored, **raw}
+                try:
+                    Settings.parse({"mqtt_brokers": {"polling": candidate}})
+                except (TypeError, ValueError) as exc:
+                    return self._error(str(exc))
+                mqtt_updates["polling"] = candidate
             # if "disallowed_packet_types" in data:
             #     mqtt_updates["disallowed_packet_types"] = list(data["disallowed_packet_types"])
             if "brokers" in data:
@@ -3358,6 +3417,11 @@ class APIEndpoints:
                 # value per broker name instead of to False.
                 stored_neighbors_by_name = {
                     str(existing.get("name")): bool(existing.get("neighbors", False))
+                    for existing in (self.config.get("mqtt_brokers", {}) or {}).get("brokers", [])
+                    if isinstance(existing, dict) and existing.get("name")
+                }
+                stored_polling_by_name = {
+                    str(existing.get("name")): existing.get("polling") is True
                     for existing in (self.config.get("mqtt_brokers", {}) or {}).get("brokers", [])
                     if isinstance(existing, dict) and existing.get("name")
                 }
@@ -3392,6 +3456,8 @@ class APIEndpoints:
                     except (ValueError, TypeError):
                         return self._error(f"Broker at index {i} has invalid port")
 
+                    if "polling" in b and type(b["polling"]) is not bool:
+                        return self._error("broker polling must be true or false")
                     new_broker = {
                         "name": str(b["name"]).strip(),
                         "enabled": b.get("enabled", False),
@@ -3415,6 +3481,7 @@ class APIEndpoints:
                             if "neighbors" in b
                             else stored_neighbors_by_name.get(str(b["name"]).strip(), False)
                         ),
+                        "polling": b.get("polling", stored_polling_by_name.get(str(b["name"]).strip(), False)),
                         "tls": {
                             "enabled": bool(
                                 b.get("tls", {}).get("enabled", True if port == 443 else False)
@@ -3447,6 +3514,20 @@ class APIEndpoints:
                     validated.append(new_broker)
 
                 mqtt_updates["brokers"] = validated
+
+            if "polling" in mqtt_updates:
+                # Selecting a coordinator is explicit opt-in for that existing
+                # slot. Preserve other broker settings and stored credentials.
+                from repeater.polling.settings import Settings
+
+                settings = Settings.parse({"mqtt_brokers": {"polling": mqtt_updates["polling"]}})
+                if settings.enabled and settings.broker:
+                    brokers = copy.deepcopy(mqtt_updates.get("brokers", (self.config.get("mqtt_brokers") or {}).get("brokers", [])))
+                    selected = [b for b in brokers if isinstance(b, dict) and b.get("name") == settings.broker]
+                    if len(selected) != 1:
+                        return self._error("select exactly one existing named MQTT broker")
+                    selected[0]["polling"] = True
+                    mqtt_updates["brokers"] = brokers
 
             if not mqtt_updates:
                 return self._error("No valid settings provided")

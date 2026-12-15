@@ -91,7 +91,7 @@ class Policy:
             excluded=frozenset(node_key(k) for k in excluded),
             node_windows={
                 node_key(k): _int(v, 1800, 86400, 86400)
-                for k, v in windows.items()
+                for k, v in windows.items() if not (type(v) is int and v <= 0)
             },
             paused_until=until,
         )

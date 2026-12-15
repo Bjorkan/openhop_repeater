@@ -20,7 +20,7 @@ from .identity import load_polling_identity
 from .messages import build_claim, build_pollkey, build_reading
 from .passwords import Passwords
 from .scheduler import Scheduler
-from .settings import Settings
+from .settings import Settings, validate_broker
 from .state import SafetyState
 
 logger = logging.getLogger(__name__)
@@ -59,6 +59,7 @@ class PollingService:
             return
         if len(daemon.config.get("radios") or []) > 1:
             raise ValueError("native polling requires one radio in this version")
+        validate_broker(settings, daemon.config.get("mqtt_brokers") or {})
         directory = Path(storage_dir) / "polling"
         self.poll_identity = load_polling_identity(directory / "device.key", self._prefixes())
         self.safety = SafetyState(directory / "state.json")
@@ -87,6 +88,7 @@ class PollingService:
 
     def _config_valid(self):
         try:
+            validate_broker(self.settings, self.daemon.config.get("mqtt_brokers") or {})
             return (
                 not self.stopped
                 and Settings.parse(self.daemon.config) == self.settings
