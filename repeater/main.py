@@ -868,6 +868,8 @@ class RepeaterDaemon:
             service = PollingService(self, settings, storage_dir)
             self.polling_service = service
             self.neighbors_publisher.polling_busy = lambda: service.busy
+            if self.advert_helper is not None:
+                self.advert_helper.polling_observer = service.observe_direct_advert
             service.start()
         except Exception as exc:
             logger.warning("Native polling initialization failed: %s", type(exc).__name__)

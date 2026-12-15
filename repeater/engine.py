@@ -424,7 +424,14 @@ class RepeaterHandler(BaseHandler):
         )
         tx_radio_ids_sent = None
         tx_egress = None
-        if local_transmission and not rx_radio_id:
+        preferred = metadata.get("preferred_tx_radio_id")
+        if preferred is not None:
+            _, radio_ids = self._fabric_endpoints()
+            if not local_transmission or rx_radio_id or preferred not in (radio_ids or []):
+                logger.warning("Rejected invalid explicit local egress")
+                return False
+            tx_radio_ids = (preferred,)
+        elif local_transmission and not rx_radio_id:
             # Originated here: companion, repeater/room identity, protocol reply.
             tx_radio_ids = self._resolve_origin_tx_radio_ids()
         else:

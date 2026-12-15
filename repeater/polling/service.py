@@ -20,6 +20,7 @@ from .identity import load_polling_identity
 from .messages import build_claim, build_pollkey, build_reading
 from .passwords import Passwords
 from .scheduler import Scheduler
+from .routes import DirectRoutes
 from .settings import Settings, validate_broker
 from .state import SafetyState
 
@@ -57,11 +58,11 @@ class PollingService:
         self.stopped = False
         self.phase = "experimental_tx_disabled"
         self.admin_drill = False
+        self.routes = DirectRoutes()
+        self.active_radio = None
         self.started_at = time.monotonic()
         if not settings.experimental_tx:
             return
-        if len(daemon.config.get("radios") or []) > 1:
-            raise ValueError("native polling requires one radio in this version")
         validate_broker(settings, daemon.config.get("mqtt_brokers") or {})
         directory = Path(storage_dir) / "polling"
         self.poll_identity = load_polling_identity(directory / "device.key", self._prefixes())
@@ -76,7 +77,7 @@ class PollingService:
                 settings.analyzer_url, self.node_identity.get_public_key().hex()
             )
         self.exchange = DirectExchange(
-            self.poll_identity, daemon.router.inject_packet,
+            self.poll_identity, self._inject,
             can_send=self._can_send, safety_state=self.safety,
         )
         self.phase = "starting"
@@ -97,11 +98,28 @@ class PollingService:
                 and Settings.parse(self.daemon.config) == self.settings
                 and self.daemon.local_identity is self.node_identity
                 and self.poll_identity.get_public_key()[0] not in self._prefixes()
-                and len(self.daemon.config.get("radios") or []) <= 1
                 and not self.safety.failed
             )
         except (ValueError, AttributeError, TypeError):
             return False
+
+    def _radio_ids(self):
+        budgets = getattr(self.daemon.repeater_handler, "airtime_budgets", None)
+        return list(budgets.radio_ids) if budgets is not None else []
+
+    def _multi(self):
+        return len(self._radio_ids()) > 1
+
+    def observe_direct_advert(self, key, radio_id, snr):
+        if radio_id in self._radio_ids():
+            self.routes.observe(key, radio_id, now=time.monotonic(), snr=float(snr))
+
+    async def _inject(self, packet, **kwargs):
+        if self._multi():
+            if self.active_radio not in self._radio_ids():
+                return False
+            kwargs["preferred_tx_radio_id"] = self.active_radio
+        return await self.daemon.router.inject_packet(packet, **kwargs)
 
     def _radio_busy(self):
         neighbors = self.daemon.neighbors_publisher
@@ -125,7 +143,12 @@ class PollingService:
                 return False
             if self._session() is None:
                 return False
-        manager = getattr(self.daemon.repeater_handler, "airtime_mgr", None)
+        if self._multi():
+            if self.active_radio not in self._radio_ids():
+                return False
+            manager = self.daemon.repeater_handler.airtime_budgets.for_radio(self.active_radio)
+        else:
+            manager = getattr(self.daemon.repeater_handler, "airtime_mgr", None)
         if manager is None:
             return False
         can_tx, _ = manager.can_transmit(manager.calculate_airtime(packet.get_raw_length()))
@@ -149,6 +172,8 @@ class PollingService:
             except (TypeError, ValueError):
                 continue
             if 0 <= age < 86400 and key != self.node_identity.get_public_key().hex():
+                if self._multi() and self.routes.choose(key, self._radio_ids(), now=time.monotonic()) is None:
+                    continue
                 result[key] = age
         return result
 
@@ -324,6 +349,7 @@ class PollingService:
             self.phase = "scheduled"
             return
         self.phase = "polling"
+        self.active_radio = self.routes.choose(chosen, self._radio_ids(), now=time.monotonic()) if self._multi() else None
         result = None
         try:
             self.safety.mark_attempt(chosen)
@@ -367,6 +393,7 @@ class PollingService:
                 state["state"] = "admin_stop"
             self.results[chosen] = state
         finally:
+            self.active_radio = None
             self.scheduler.finish(admin=chosen in self.safety.admin_stops,
                                   result=result, monotonic=time.monotonic())
             self.phase = "scheduled"
@@ -410,6 +437,7 @@ class PollingService:
                 and self.policy.permits("", datetime.now(timezone.utc)) else 0
             ),
             "active": self.scheduler.active,
+            "active_radio": self.active_radio,
             "poll_key": self.poll_identity.get_public_key().hex() if self.poll_identity else None,
             # Do not expose raw LPP, coordinates or secrets through MQTT status.
             "results": {

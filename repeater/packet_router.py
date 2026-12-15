@@ -465,6 +465,7 @@ class PacketRouter:
         ack_timeout_s: float = 5.0,
         *,
         relayed: bool = False,
+        preferred_tx_radio_id=None,
     ):
         """Transmit a prepared packet, applying the relay window when requested."""
         dispatcher = getattr(self.daemon, "dispatcher", None)
@@ -480,6 +481,11 @@ class PacketRouter:
                     getattr(packet, "_rx_radio_id", None) or getattr(packet, "rx_radio_id", None)
                 ),
             }
+
+            if preferred_tx_radio_id is not None:
+                if relayed:
+                    raise ValueError("explicit polling egress is local only")
+                metadata["preferred_tx_radio_id"] = preferred_tx_radio_id
 
             # Tag the originating companion before anything reaches the air: enqueue()
             # is a bare queue.put, so the packet itself is the only carrier that

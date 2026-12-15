@@ -53,6 +53,7 @@ class AdvertHelper:
         self.local_identity = local_identity
         self.storage = storage
         self.config = config or {}
+        self.polling_observer = None
 
         # Create AdvertHandler internally as a parsing utility
         self.advert_handler = AdvertHandler(log_fn=log_fn or logger.info)
@@ -562,6 +563,16 @@ class AdvertHelper:
             contact_type = advert_data["contact_type"]
 
             now = time.time()
+
+            # Full-key observations per physical radio, including verified
+            # duplicate adverts heard on more than one carrier.
+            if (self.polling_observer is not None and "REPEATER" in contact_type.upper()
+                and packet.get_path_hash_count() == 0
+                and pubkey != self.local_identity.get_public_key().hex()):
+                try:
+                    self.polling_observer(pubkey, getattr(packet, "_rx_radio_id", None), snr)
+                except (ValueError, TypeError, AttributeError):
+                    pass
 
             # Re-heard duplicates should be measured but not consume limiter tokens.
             if self._dedupe_advert_packet_hash(packet, now):
